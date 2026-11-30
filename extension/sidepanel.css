@@ -1720,6 +1720,14 @@ body.intercept-active {
 
 #updates-prepare[hidden], .updater-status:empty { display: none; }
 .updater-status { margin: 8px 0 0; overflow-wrap: anywhere; }
+.ai-discovery, .ai-credentials, .ai-tls-settings { margin-block: 10px; }
+.ai-tls-settings { padding: 10px; border: 1px solid var(--border); border-radius: 6px; }
+.ai-tls-settings > summary { cursor: pointer; }
+.ai-tls-settings[open] > summary { margin-bottom: 8px; }
+.ai-tls-settings [hidden], .ai-credentials [hidden], .ai-discovery [hidden] { display: none; }
+.ai-credentials .scanner-check { margin-top: 6px; }
+#ai-certificate-details { overflow-wrap: anywhere; }
+#ai-tls-pem { width: 100%; resize: vertical; }
 
 /* Tool Form */
 .settings-tool-form {

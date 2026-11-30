@@ -1413,6 +1413,7 @@
                 <label class="form-label">Provider</label>
                 <select id="ai-provider" class="input input--sm">
                   <option value="ollama">Ollama (Local/LAN)</option>
+                  <option value="openai_compatible">OpenAI-compatible (Local/LAN)</option>
                   <option value="openai">OpenAI (GPT)</option>
                   <option value="anthropic">Anthropic (Claude)</option>
                   <option value="gemini">Google Gemini</option>
@@ -1421,7 +1422,8 @@
               </div>
               <div class="form-group">
                 <label class="form-label">Model</label>
-                <input type="text" id="ai-model" class="input input--sm" placeholder="llama3.1:8b" />
+                <input type="text" id="ai-model" class="input input--sm" list="ai-models" />
+                <datalist id="ai-models"></datalist>
               </div>
             </div>
 
@@ -1432,14 +1434,60 @@
                   placeholder="http://127.0.0.1:11434/api/generate" />
               </div>
               <div class="form-group">
-                <label class="form-label">API Key (if required)</label>
-                <input type="password" id="ai-api-key" class="input input--sm" placeholder="sk-..." />
-                <label class="scanner-check" style="margin-top:0.35rem;">
-                  <input type="checkbox" id="ai-clear-key" />
-                  Clear saved key
-                </label>
+                <label class="form-label" for="ai-auth-mode">Authentication</label>
+                <select id="ai-auth-mode" class="input input--sm">
+                  <option value="auto">Provider default</option>
+                  <option value="none">None</option>
+                  <option value="bearer">Bearer token</option>
+                  <option value="basic">HTTP Basic</option>
+                  <option value="header">Custom header</option>
+                  <option value="cloudflare">Cloudflare Access service token</option>
+                </select>
               </div>
             </div>
+
+            <div class="settings-inline ai-discovery">
+              <button type="button" class="btn btn--ghost btn--sm" id="btn-ai-discover">Find local endpoints</button>
+              <button type="button" class="btn btn--ghost btn--sm" id="btn-ai-models">List models</button>
+              <select id="ai-discovered" class="input input--sm" aria-label="Detected endpoints" hidden></select>
+            </div>
+            <div class="form-row ai-credentials">
+              <div class="form-group" id="ai-secret-group">
+                <label class="form-label" for="ai-api-key">Credential</label>
+                <input type="password" id="ai-api-key" class="input input--sm" autocomplete="new-password" />
+                <label class="scanner-check"><input type="checkbox" id="ai-clear-key" /> Clear saved credential</label>
+              </div>
+              <div class="form-group" id="ai-identity-group" hidden>
+                <label class="form-label" id="ai-identity-label" for="ai-auth-identity">Username</label>
+                <input id="ai-auth-identity" class="input input--sm" maxlength="512" autocomplete="off" />
+              </div>
+              <div class="form-group" id="ai-header-group" hidden>
+                <label class="form-label" for="ai-auth-header">Authentication header name</label>
+                <input id="ai-auth-header" class="input input--sm" maxlength="80" placeholder="X-API-Key" />
+              </div>
+            </div>
+            <details class="ai-tls-settings" id="ai-tls-details">
+              <summary>HTTPS certificate trust</summary>
+              <div class="form-group">
+                <label class="form-label" for="ai-tls-mode">Trust mode</label>
+                <select id="ai-tls-mode" class="input input--sm">
+                  <option value="system">System certificates</option>
+                  <option value="ca">Custom CA or intermediate PEM</option>
+                  <option value="pin">Exact server certificate</option>
+                </select>
+              </div>
+              <div class="form-group" id="ai-pem-group" hidden>
+                <label class="form-label" for="ai-tls-pem">Public PEM certificates</label>
+                <textarea id="ai-tls-pem" class="input" rows="3" maxlength="65536" spellcheck="false"></textarea>
+              </div>
+              <div id="ai-pin-group" hidden>
+                <div class="settings-inline">
+                  <button type="button" class="btn btn--ghost btn--sm" id="btn-ai-inspect-cert">Inspect certificate</button>
+                  <button type="button" class="btn btn--ghost btn--sm" id="btn-ai-trust-cert" hidden>Use this certificate</button>
+                </div>
+                <p class="settings-hint" id="ai-certificate-details" role="status"></p>
+              </div>
+            </details>
 
             <div class="form-row">
               <div class="form-group">
@@ -1476,7 +1524,7 @@
               <button class="btn btn--primary btn--sm" id="btn-ai-save">Save AI Settings</button>
               <button class="btn btn--ghost btn--sm" id="btn-ai-test">Test Connection</button>
               <button class="btn btn--ghost btn--sm" id="btn-ai-clear-cache">Clear AI Cache</button>
-              <span class="settings-note" id="ai-status"></span>
+              <span class="settings-note" id="ai-status" role="status"></span>
             </div>
             <span class="settings-hint" id="ai-provider-hint">Tip: for local Ollama, keep endpoint empty or use
               http://127.0.0.1:11434/api/generate with model llama3.1:8b.</span>
@@ -1656,37 +1704,18 @@
         <button class="btn btn--ghost btn--sm" id="btn-close-ai-help">✕</button>
       </div>
       <div class="modal-body">
-        <h4>Quick Setup (Step By Step)</h4>
+        <h4>Connect a model</h4>
         <ol style="padding-left:1.2rem; margin:0.5rem 0;">
-          <li>Open <b>Settings</b> → <b>AI Agent Integration</b>.</li>
-          <li>Enable <b>AI Agent</b> and choose a <b>Provider</b>.</li>
-          <li>Set the <b>Model</b> and <b>Endpoint</b> if needed.</li>
-          <li>Add API key (for cloud providers) or leave empty for local Ollama.</li>
-          <li>Choose <b>AI Review Scope</b> and <b>Max AI Reviews / Scan</b>.</li>
-          <li>Click <b>Test Connection</b>, then <b>Save AI Settings</b>.</li>
+          <li>Choose <b>Find local endpoints</b> for this machine, or enter the endpoint reachable from GreyTab.</li>
+          <li>Choose <b>Ollama</b> or <b>OpenAI-compatible</b> for local servers. Use <b>List models</b> or enter a model name.</li>
+          <li>Set <b>Authentication</b>. Use HTTPS for credentials sent outside loopback.</li>
+          <li>Run <b>Test Connection</b>, then enable AI and save your settings.</li>
         </ol>
-
-        <h4>Provider Presets</h4>
+        <h4>Private HTTPS endpoints</h4>
         <ul style="padding-left:1.2rem; margin:0.5rem 0;">
-          <li><b>OpenAI (GPT):</b> endpoint default is <code>https://api.openai.com/v1/chat/completions</code>, API key
-            required.</li>
-          <li><b>Anthropic (Claude):</b> endpoint default is <code>https://api.anthropic.com/v1/messages</code>, API key
-            required.</li>
-          <li><b>Google Gemini:</b> use AI Studio API key, endpoint can stay default.</li>
-          <li><b>Ollama Local:</b> <code>http://127.0.0.1:11434/api/generate</code> with model like
-            <code>llama3.1:8b</code>.
-          </li>
-          <li><b>Ollama in LAN/VM:</b> use <code>http://&lt;vm-ip&gt;:11434/api/generate</code> and open firewall/port
-            11434.</li>
-          <li><b>Custom Endpoint:</b> endpoint must accept JSON and return text/JSON model output.</li>
-        </ul>
-
-        <h4>How AutoScanner Uses AI</h4>
-        <ul style="padding-left:1.2rem; margin:0.5rem 0;">
-          <li>Local scanner checks run first. AI is only used for triage and prioritization.</li>
-          <li>AI never replaces deterministic confirmation logic (XSS/SQLi/LFI/Traversal/OAST checks).</li>
-          <li>Use <b>Mark TP</b>/<b>Mark FP</b> in finding details to improve future AI triage.</li>
-          <li>You can run <b>AI Re-check</b> from a finding detail modal.</li>
+          <li>With a private CA, paste the public CA and any needed intermediates in <b>HTTPS certificate trust</b>.</li>
+          <li>For an exact server certificate, inspect it and compare the SHA-256 fingerprint with the server administrator before choosing <b>Use this certificate</b>.</li>
+          <li>The hostname and expiration are checked in both modes. A renewed pinned certificate requires a new confirmation.</li>
         </ul>
       </div>
     </div>

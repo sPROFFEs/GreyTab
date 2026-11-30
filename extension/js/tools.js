@@ -1747,13 +1747,20 @@ if (dom.btnScannerFeedbackFp) {
 const settingsState = {
     loaded: false,
     editingTool: null,
-    aiKeySet: false,
+    aiTlsOrigin: '',
+    aiSavedTlsMode: 'system',
+    aiDiscovered: [],
+    aiInspected: null,
+    aiAccepted: null,
 };
 
 function aiProviderDefaults(provider) {
     const p = String(provider || '').toLowerCase();
     if (p === 'openai') {
         return { model: 'gpt-4o-mini', endpoint: 'https://api.openai.com/v1/chat/completions' };
+    }
+    if (p === 'openai_compatible') {
+        return { model: '', endpoint: 'http://127.0.0.1:1234/v1' };
     }
     if (p === 'anthropic') {
         return { model: 'claude-3-5-sonnet-latest', endpoint: 'https://api.anthropic.com/v1/messages' };
@@ -1771,6 +1778,9 @@ function getAiProviderHint(provider) {
     const p = String(provider || '').toLowerCase();
     if (p === 'openai') {
         return 'OpenAI: default endpoint https://api.openai.com/v1/chat/completions and API key is required.';
+    }
+    if (p === 'openai_compatible') {
+        return 'Use the base URL or chat completions URL for LM Studio, vLLM, LocalAI or another compatible server.';
     }
     if (p === 'anthropic') {
         return 'Anthropic: default endpoint https://api.anthropic.com/v1/messages and API key is required.';
@@ -1805,18 +1815,23 @@ function applyAiSettingsToForm(aiCfg) {
     if (dom.aiReviewScope) dom.aiReviewScope.value = String(cfg.review_scope || 'ambiguous_or_high');
     if (dom.aiMaxReviews) dom.aiMaxReviews.value = String(cfg.max_reviews_per_scan ?? 20);
     if (dom.aiCacheEnabled) dom.aiCacheEnabled.checked = cfg.cache_enabled !== false;
-    if (dom.aiApiKey) {
-        dom.aiApiKey.value = '';
-        if (cfg.api_key_set) {
-            settingsState.aiKeySet = true;
-            dom.aiApiKey.placeholder = cfg.api_key_hint ? `${cfg.api_key_hint} (saved)` : 'API key already configured';
-        } else {
-            settingsState.aiKeySet = false;
-            dom.aiApiKey.placeholder = 'sk-...';
-        }
-    }
-    if (dom.aiClearKey) dom.aiClearKey.checked = false;
-    if (dom.aiProviderHint) dom.aiProviderHint.textContent = getAiProviderHint(provider);
+    dom.aiApiKey.value = '';
+    dom.aiApiKey.placeholder = cfg.api_key_set ? 'Saved credential' : '';
+    dom.aiClearKey.checked = false;
+    $('#ai-auth-mode').value = cfg.auth_mode || 'auto';
+    $('#ai-auth-header').value = cfg.auth_header || '';
+    $('#ai-auth-identity').value = cfg.auth_identity || '';
+    $('#ai-tls-mode').value = cfg.tls_mode || 'system';
+    $('#ai-tls-pem').value = '';
+    $('#ai-tls-pem').placeholder = cfg.tls_configured ? 'A certificate bundle is saved' : '';
+    settingsState.aiTlsOrigin = aiEndpointOrigin();
+    settingsState.aiSavedTlsMode = cfg.tls_mode || 'system';
+    settingsState.aiAccepted = null;
+    settingsState.aiInspected = null;
+    $('#ai-certificate-details').textContent = cfg.tls_fingerprint ? `Saved SHA-256 ${cfg.tls_fingerprint}` : '';
+    $('#btn-ai-trust-cert').hidden = true;
+    handleAiProviderChange();
+    renderAiConnectionOptions();
 }
 
 function collectAiSettingsPayload() {
@@ -1838,8 +1853,19 @@ function collectAiSettingsPayload() {
         cache_enabled: Boolean(dom.aiCacheEnabled?.checked),
         clear_api_key: Boolean(dom.aiClearKey?.checked),
     };
-    const apiKey = (dom.aiApiKey?.value || '').trim();
-    if (apiKey) payload.api_key = apiKey;
+    payload.auth_mode = $('#ai-auth-mode').value;
+    payload.auth_header = payload.auth_mode === 'header' ? $('#ai-auth-header').value.trim() : '';
+    payload.auth_identity = ['basic', 'cloudflare'].includes(payload.auth_mode) ? $('#ai-auth-identity').value.trim() : '';
+    if (dom.aiApiKey.value && payload.auth_mode !== 'none') payload.api_key = dom.aiApiKey.value;
+    payload.tls_mode = $('#ai-tls-mode').value;
+    const savedHere = settingsState.aiTlsOrigin === aiEndpointOrigin() && settingsState.aiSavedTlsMode === payload.tls_mode;
+    if (payload.tls_mode === 'ca') {
+        payload.tls_pem = $('#ai-tls-pem').value.trim();
+        if (!payload.tls_pem && !savedHere) throw new Error('Paste a public CA or intermediate PEM bundle.');
+    } else if (payload.tls_mode === 'pin') {
+        if (settingsState.aiAccepted) payload.tls_pem = settingsState.aiAccepted.pem;
+        else if (!savedHere) throw new Error('Inspect the certificate and confirm its fingerprint first.');
+    }
     return payload;
 }
 
@@ -1848,21 +1874,121 @@ function handleAiProviderChange() {
     const defaults = aiProviderDefaults(provider);
     if (dom.aiProviderHint) dom.aiProviderHint.textContent = getAiProviderHint(provider);
 
-    if (dom.aiModel && !dom.aiModel.value.trim()) dom.aiModel.value = defaults.model;
-    if (dom.aiEndpoint && !dom.aiEndpoint.value.trim()) dom.aiEndpoint.value = defaults.endpoint;
+    dom.aiModel.placeholder = defaults.model;
+    dom.aiEndpoint.placeholder = defaults.endpoint;
+    $('#btn-ai-models').hidden = !['ollama', 'openai', 'openai_compatible'].includes(provider);
+}
+
+function aiEndpointOrigin() {
+    const endpoint = dom.aiEndpoint.value.trim() || aiProviderDefaults(dom.aiProvider.value).endpoint;
+    try {
+        return new URL(endpoint.includes('://') ? endpoint : 'http://' + endpoint).origin;
+    } catch {
+        return '';
+    }
+}
+
+function renderAiConnectionOptions() {
+    const auth = $('#ai-auth-mode').value;
+    const tls = $('#ai-tls-mode').value;
+    $('#ai-secret-group').hidden = auth === 'none';
+    $('#ai-identity-group').hidden = !['basic', 'cloudflare'].includes(auth);
+    $('#ai-identity-label').textContent = auth === 'cloudflare' ? 'Service token client ID' : 'Username';
+    $('#ai-header-group').hidden = auth !== 'header';
+    $('#ai-pem-group').hidden = tls !== 'ca';
+    $('#ai-pin-group').hidden = tls !== 'pin';
+}
+
+function invalidateAiEndpoint() {
+    $('#ai-models').replaceChildren();
+    settingsState.aiAccepted = null;
+    settingsState.aiInspected = null;
+    $('#btn-ai-trust-cert').hidden = true;
+    $('#ai-certificate-details').textContent = '';
+}
+
+function showAiModels(models) {
+    $('#ai-models').replaceChildren(...models.map(model => new Option(model, model)));
+    if (!dom.aiModel.value && models.length === 1) dom.aiModel.value = models[0];
+}
+
+async function performAiConnectionAction(button, action) {
+    if (button.disabled) return;
+    button.disabled = true;
+    try {
+        await action();
+    } catch (error) {
+        setAiStatus(error.message, 'warn');
+    } finally {
+        button.disabled = false;
+    }
 }
 
 function bindAiSettingsHandlers() {
-    dom.aiProvider?.addEventListener('change', handleAiProviderChange);
+    dom.aiProvider.addEventListener('change', () => {
+        handleAiProviderChange();
+        invalidateAiEndpoint();
+    });
+    dom.aiEndpoint.addEventListener('input', invalidateAiEndpoint);
+    $('#ai-auth-mode').addEventListener('change', renderAiConnectionOptions);
+    $('#ai-tls-mode').addEventListener('change', renderAiConnectionOptions);
+    $('#btn-ai-discover').addEventListener('click', event => performAiConnectionAction(event.currentTarget, async () => {
+        setAiStatus('Checking local model services…');
+        const {endpoints} = await apiRequest('POST', '/api/ai/discover');
+        settingsState.aiDiscovered = endpoints;
+        const list = $('#ai-discovered');
+        list.hidden = !endpoints.length;
+        list.replaceChildren(new Option('Choose endpoint', ''), ...endpoints.map(({provider, endpoint}, i) =>
+            new Option(`${provider === 'ollama' ? 'Ollama' : 'OpenAI-compatible'} · ${endpoint}`, String(i))));
+        setAiStatus(endpoints.length ? 'Choose a detected endpoint.' : 'No supported service answered on loopback.');
+    }));
+    $('#ai-discovered').addEventListener('change', event => {
+        const value = event.target.value;
+        if (value === '') return;
+        const entry = settingsState.aiDiscovered[Number(value)];
+        dom.aiProvider.value = entry.provider;
+        dom.aiEndpoint.value = entry.endpoint;
+        dom.aiModel.value = '';
+        dom.aiApiKey.value = '';
+        dom.aiApiKey.placeholder = '';
+        $('#ai-auth-mode').value = 'none';
+        $('#ai-tls-mode').value = 'system';
+        invalidateAiEndpoint();
+        handleAiProviderChange();
+        renderAiConnectionOptions();
+        showAiModels(entry.models);
+        setAiStatus(entry.models.length ? 'Choose a model or enter its name.' : 'The endpoint returned an empty model list.');
+    });
+    $('#btn-ai-models').addEventListener('click', event => performAiConnectionAction(event.currentTarget, async () => {
+        const config = collectAiSettingsPayload();
+        setAiStatus('Loading models…');
+        const {models} = await apiRequest('POST', '/api/ai/models', {config});
+        if (config.provider !== dom.aiProvider.value || config.endpoint !== dom.aiEndpoint.value.trim()) return;
+        showAiModels(models);
+        setAiStatus(models.length ? `${models.length} models loaded. Choose one in Model.` : 'The endpoint returned an empty model list.');
+    }));
+    $('#btn-ai-inspect-cert').addEventListener('click', event => performAiConnectionAction(event.currentTarget, async () => {
+        const endpoint = dom.aiEndpoint.value.trim();
+        const {pem, fingerprint, expires} = await apiRequest('POST', '/api/ai/certificate', {endpoint});
+        if (endpoint !== dom.aiEndpoint.value.trim()) return;
+        settingsState.aiInspected = {pem, fingerprint};
+        $('#ai-certificate-details').textContent = `SHA-256 ${fingerprint} · Expires ${new Date(expires).toLocaleDateString()}. Compare this fingerprint with the server administrator.`;
+        $('#btn-ai-trust-cert').hidden = false;
+    }));
+    $('#btn-ai-trust-cert').addEventListener('click', () => {
+        settingsState.aiAccepted = settingsState.aiInspected;
+        $('#ai-certificate-details').textContent = `Selected SHA-256 ${settingsState.aiAccepted.fingerprint}. Test the connection or save these settings.`;
+        $('#btn-ai-trust-cert').hidden = true;
+    });
     dom.aiClearKey?.addEventListener('change', () => {
         if (!dom.aiClearKey.checked) return;
         if (dom.aiApiKey) dom.aiApiKey.value = '';
     });
 
     dom.btnAiSave?.addEventListener('click', async () => {
-        const payload = collectAiSettingsPayload();
         setAiStatus('Saving...', '');
         try {
+            const payload = collectAiSettingsPayload();
             await apiRequest('POST', '/api/config', { ai_agent: payload });
             setAiStatus('AI settings saved.', 'ok');
             const cfg = await apiRequest('GET', '/api/config');
@@ -1873,9 +1999,9 @@ function bindAiSettingsHandlers() {
     });
 
     dom.btnAiTest?.addEventListener('click', async () => {
-        const payload = collectAiSettingsPayload();
         setAiStatus('Testing connection...', '');
         try {
+            const payload = collectAiSettingsPayload();
             const res = await apiRequest('POST', '/api/ai/test', { config: payload });
             const result = (res && typeof res === 'object' && res.result && typeof res.result === 'object')
                 ? res.result
@@ -1883,10 +2009,11 @@ function bindAiSettingsHandlers() {
             const latency = Number(result.latency_ms);
             const latencyTxt = Number.isFinite(latency) ? `${latency}ms` : 'n/a';
             if (result.ok) {
+                if (result.model && !dom.aiModel.value && payload.provider === dom.aiProvider.value
+                    && payload.endpoint === dom.aiEndpoint.value.trim()) dom.aiModel.value = result.model;
                 setAiStatus(`Connected (${result.provider || 'ai'}/${result.model || 'default'}) ${latencyTxt}`, 'ok');
             } else {
-                const reason = String(result.message || result.raw_preview || 'Connected but provider returned non-JSON output.');
-                setAiStatus(`Connected but non-JSON response (${latencyTxt}). ${reason}`, 'warn');
+                setAiStatus(`The endpoint returned an empty model response (${latencyTxt}).`, 'warn');
             }
         } catch (e) {
             setAiStatus(`Test failed: ${e.message}`, 'warn');

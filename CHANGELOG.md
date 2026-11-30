@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.0 — 2026-11-30
+
+- Detect Ollama and OpenAI-compatible services on loopback, list models on configured endpoints and test a selected model with a small prompt.
+- Add provider-default, unauthenticated, Bearer, Basic, custom-header and Cloudflare Access service-token authentication.
+- Verify HTTPS by default. Accept a public CA or intermediate PEM bundle, or an exact server certificate confirmed by fingerprint, for the configured HTTPS origin.
+
 ## 0.7.0 — 2026-11-25
 
 - Open the Webhook.site inbox from its own **Webhook** tab in the desktop workspace and toolbar panel. Utilities links to the new tab.

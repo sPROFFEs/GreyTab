@@ -16,7 +16,6 @@ import sys
 import tempfile
 import threading
 import time
-from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
@@ -27,6 +26,7 @@ from playwright.async_api import async_playwright
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+from tests.test_ai_connection import make_certificate
 from tests.test_burp_extensions import sample_bapp_archive
 from tests.test_webhook_site import INBOX, SECOND_INBOX
 
@@ -44,6 +44,21 @@ class Target(BaseHTTPRequestHandler):
             time.sleep(.5)
         if self.path.startswith('/redirect'):
             self.send_response(302); self.send_header('Location', '/echo'); self.send_header('Content-Length', '0'); self.end_headers(); return
+        if self.path.startswith('/model-api/'):
+            status = 200 if self.headers.get('X-Model-Key') == 'qa-ai-secret' else 401
+            if status == 401:
+                data = {'error': 'invalid credential'}
+            elif self.path == '/model-api/v1/models':
+                data = {'object': 'list', 'data': [{'id': 'qa-local'}]}
+            else:
+                data = {'choices': [{'message': {'content': '{"status":"ok"}'}}]}
+            content = json.dumps(data).encode()
+            self.send_response(status)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(content)))
+            self.end_headers()
+            self.wfile.write(content)
+            return
         if self.path.startswith('/html'):
             content = b'<!doctype html><title>Audit target</title><h1>Local target</h1><input id="hidden-field" hidden disabled value="secret"><div id="invisible" style="display:none">Hidden</div><details id="closed"><summary>More</summary>Details</details>'
             ct = 'text/html'
@@ -62,13 +77,8 @@ class Target(BaseHTTPRequestHandler):
 
 
 def tls_context(runtime):
-    from cryptography import x509
-    from cryptography.hazmat.primitives import hashes, serialization
-    from cryptography.hazmat.primitives.asymmetric import rsa
-    from cryptography.x509.oid import NameOID
-    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'localhost')])
-    cert = x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key()).serial_number(x509.random_serial_number()).not_valid_before(datetime.now(timezone.utc) - timedelta(days=1)).not_valid_after(datetime.now(timezone.utc) + timedelta(days=1)).sign(key, hashes.SHA256())
+    from cryptography.hazmat.primitives import serialization
+    cert, key = make_certificate('Local fixture')
     cert_file, key_file = runtime / 'target.pem', runtime / 'target.key'
     cert_file.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
     key_file.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
@@ -275,7 +285,7 @@ async def check_expanded_settings(page, output):
         await page.click('.tab[data-tab="settings"]')
         details = page.locator('#ai-settings-details')
         await details.evaluate('(element) => { element.open = true; }')
-        await details.locator('summary').scroll_into_view_if_needed()
+        await details.locator(':scope > summary').scroll_into_view_if_needed()
         await page.screenshot(path=output / f'settings-expanded-{width}.png')
         await page.click('#btn-ai-help')
         dialog = page.locator('#ai-help-modal .modal-content')
@@ -284,6 +294,36 @@ async def check_expanded_settings(page, output):
         assert await dialog.locator('.modal-body').evaluate('body => body.scrollWidth <= body.clientWidth + 1')
         await page.screenshot(path=output / f'settings-dialog-{width}.png')
         await page.click('#btn-close-ai-help')
+
+
+async def check_ai_connection(page, output, ok):
+    await page.click('.tab[data-tab="settings"]')
+    await page.locator('#ai-settings-details').evaluate('(element) => { element.open = true; }')
+    await page.select_option('#ai-provider', 'openai_compatible')
+    await page.fill('#ai-endpoint', 'https://127.0.0.1:19444/model-api/v1')
+    await page.select_option('#ai-auth-mode', 'header')
+    await page.fill('#ai-auth-header', 'X-Model-Key')
+    await page.fill('#ai-api-key', 'qa-ai-secret')
+    await page.click('#btn-ai-models')
+    await wait(page, 'document.querySelector("#ai-status").textContent.includes("TLS verification failed")')
+    await page.locator('#ai-tls-details').evaluate('(element) => { element.open = true; }')
+    await page.select_option('#ai-tls-mode', 'pin')
+    await page.click('#btn-ai-inspect-cert')
+    await page.locator('#btn-ai-trust-cert').wait_for(state='visible')
+    assert 'SHA-256' in await page.inner_text('#ai-certificate-details')
+    for width in (320, 380, 1440):
+        await page.set_viewport_size({'width': width, 'height': 960})
+        await page.locator('#ai-tls-details summary').scroll_into_view_if_needed()
+        assert await page.locator('#ai-tls-details').evaluate('element => element.scrollWidth <= element.clientWidth + 1')
+        await page.screenshot(path=output / f'ai-certificate-{width}.png', animations='disabled')
+    await page.click('#btn-ai-trust-cert')
+    await page.click('#btn-ai-models')
+    await wait(page, 'document.querySelector("#ai-model").value === "qa-local"')
+    await page.click('#btn-ai-test')
+    await wait(page, 'document.querySelector("#ai-status").textContent.includes("Connected (openai_compatible/qa-local)")')
+    await page.click('#btn-ai-save')
+    await wait(page, 'document.querySelector("#ai-api-key").placeholder === "Saved credential"')
+    ok('AI model catalog and connection work over verified pinned HTTPS with a custom authentication header')
 
 
 async def check_workspace_drafts(context, page, output, ok):
@@ -578,6 +618,7 @@ async def run(chrome, output, inspection_only=False):
                 await check_extension_views(page, output, ok)
                 await check_webhook_inbox(page, output, ok)
                 await check_updater(page, output, ok)
+                await check_ai_connection(page, output, ok)
                 await capture_views(page, output)
                 await check_expanded_settings(page, output)
                 ok('All 12 views at 320/380/768/1440 pixels')

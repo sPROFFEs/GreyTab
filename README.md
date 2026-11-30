@@ -4,12 +4,12 @@
   <p>A Linux browser workspace for web security testing.</p>
 </div>
 
-GreyTab combines an intercepting HTTP/HTTPS proxy, request replay, fuzzing, scanning and external tools in a Chromium extension. Version **0.7.0** supports **Linux x86_64 and ARM64** and installs a dedicated **Chromium 156.0.8078.79** and **Python 3.13.18** for the host architecture.
+GreyTab combines an intercepting HTTP/HTTPS proxy, request replay, fuzzing, scanning and external tools in a Chromium extension. Version **0.8.0** supports **Linux x86_64 and ARM64** and installs a dedicated **Chromium 156.0.8078.79** and **Python 3.13.18** for the host architecture.
 
 ## Install
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/sPROFFEs/GreyTab/v0.7.0/quickstart.sh | bash
+curl -fsSL https://raw.githubusercontent.com/sPROFFEs/GreyTab/v0.8.0/quickstart.sh | bash
 ```
 
 Launch **GreyTab** from your application menu, or run `~/.local/bin/greytab`. The workspace opens in a separate window alongside Chromium. Create or resume a session there, then choose **Browser** to return to browsing. Use `greytab --side-panel` to open GreyTab from the browser toolbar on demand. `greytab --check` checks the installation and `greytab --version` prints the version.
@@ -34,7 +34,7 @@ The installer selects the matching release archive and verifies its SHA-256. It 
 | Decoder | Base64, URL, hex, HTML entities, Unicode, hashes, JWT decoding and HMAC signing. |
 | Tools | Run installed tools or custom commands, upload wordlists, inspect output in a separate terminal and cancel processes. |
 | Bookmarklets | Page inspection helpers including a reversible Smart Reveal, OSINT launchers and your own snippets. |
-| Settings | Match & Replace rules, scoped token capture/injection, proxy configuration, custom tools and optional AI providers. |
+| Settings | Match & Replace rules, proxy configuration, custom tools and optional AI connections with local endpoint discovery, authentication and per-origin certificate trust. |
 | Extensions | Browse native view packs and selected BApp listings, inspect Burp archives, and add read-only views to History and Repeater. |
 
 [Usage guide](docs/USAGE.md) explains these workflows, keyboard shortcuts and practical limits. Audit only targets for which you have authorization.
@@ -96,7 +96,7 @@ The browser suite loads the actual extension in the pinned Chromium and exercise
 - [Testing and release checks](docs/TESTING.md)
 - [Scanner lab regression](regression/README.md)
 - [Release procedure](docs/RELEASE.md)
-- [0.7.0 QA results and limitations](docs/QA-0.7.0.md)
+- [0.8.0 QA results and limitations](docs/QA-0.8.0.md)
 - [Changes](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
 GreyTab covers several everyday Burp-style workflows. It does not claim Burp Suite feature parity or equivalent scanner accuracy; see the documented limits and test evidence.

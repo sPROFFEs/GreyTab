@@ -5,14 +5,22 @@ Provider-agnostic wrappers for LLM connection tests and finding verification.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
+import ssl
 import time
 from typing import Any, Dict, List, Optional
 
 import httpx
+from cryptography.hazmat.primitives import hashes
 
-SUPPORTED_PROVIDERS = {"openai", "anthropic", "gemini", "ollama", "custom"}
+from core.ai_connection import (
+    AIAgentError, AUTH_MODES, auth_headers, certificates, endpoint_url,
+    legacy_gemini_credential, origin, provider_url, public_endpoint, tls_context,
+)
+
+SUPPORTED_PROVIDERS = {"openai", "openai_compatible", "anthropic", "gemini", "ollama", "custom"}
 DEFAULT_PROVIDER = "ollama"
 
 
@@ -24,6 +32,11 @@ def default_ai_agent_config() -> Dict[str, Any]:
         "endpoint": "",
         "model": "",
         "api_key": "",
+        "auth_mode": "auto",
+        "auth_header": "",
+        "auth_identity": "",
+        "tls_mode": "system",
+        "tls_pem": "",
         "verify_findings": True,
         "timeout_seconds": 20,
         "temperature": 0.1,
@@ -47,15 +60,52 @@ def normalize_ai_agent_config(raw: Optional[Dict[str, Any]], existing: Optional[
 
     endpoint = str(src.get("endpoint", base.get("endpoint", "")) or "").strip()
     model = str(src.get("model", base.get("model", "")) or "").strip()
+    legacy_key = legacy_gemini_credential(endpoint) if existing is None and provider == "gemini" else ""
+    if legacy_key:
+        endpoint = public_endpoint(endpoint)
+    auth_mode = src.get("auth_mode", base["auth_mode"])
+    if not isinstance(auth_mode, str) or auth_mode not in AUTH_MODES:
+        auth_mode = "auto"
+    auth_header = str(src.get("auth_header", base["auth_header"]) or "").strip()
+    auth_identity = str(src.get("auth_identity", base["auth_identity"]) or "").strip()
+    if len(auth_header) > 80 or len(auth_identity) > 512:
+        raise AIAgentError("The authentication name is too long.")
+
+    def endpoint_origin(kind, address):
+        try:
+            return origin(endpoint_url(kind, address))
+        except AIAgentError:
+            return None
+
+    current_origin = endpoint_origin(provider, endpoint)
+    saved_origin = endpoint_origin(base["provider"], base["endpoint"])
+    same_origin = current_origin is not None and current_origin == saved_origin
+    same_auth = (provider == base["provider"] and auth_mode == base["auth_mode"]
+                 and auth_header.lower() == base["auth_header"].lower() and auth_identity == base["auth_identity"])
 
     clear_api_key = bool(src.get("clear_api_key", False))
-    incoming_key = src.get("api_key", None)
+    incoming_key = legacy_key or src.get("api_key", None)
     if clear_api_key:
         api_key = ""
     elif isinstance(incoming_key, str) and incoming_key.strip():
-        api_key = incoming_key.strip()
-    else:
+        api_key = incoming_key if auth_mode == "basic" else incoming_key.strip()
+    elif same_auth and (same_origin or endpoint == base["endpoint"]):
         api_key = str(base.get("api_key", "") or "")
+    else:
+        api_key = ""
+    if len(api_key) > 8192:
+        raise AIAgentError("The authentication secret is too long.")
+
+    tls_mode = src.get("tls_mode", base["tls_mode"])
+    if tls_mode not in ("system", "ca", "pin") or src.get("clear_tls_trust"):
+        tls_mode = "system"
+    pem = src.get("tls_pem") or (base["tls_pem"] if same_origin and tls_mode == base["tls_mode"] else "")
+    if tls_mode == "system" or not pem:
+        tls_mode, pem = "system", ""
+    else:
+        if not current_origin or current_origin[0] != "https":
+            raise AIAgentError("Custom certificate trust requires an HTTPS endpoint.")
+        certificates(pem, single=tls_mode == "pin")
 
     timeout_seconds = src.get("timeout_seconds", base.get("timeout_seconds", 20))
     try:
@@ -92,6 +142,11 @@ def normalize_ai_agent_config(raw: Optional[Dict[str, Any]], existing: Optional[
         "endpoint": endpoint,
         "model": model,
         "api_key": api_key,
+        "auth_mode": auth_mode,
+        "auth_header": auth_header,
+        "auth_identity": auth_identity,
+        "tls_mode": tls_mode,
+        "tls_pem": pem,
         "verify_findings": verify_findings,
         "timeout_seconds": timeout_seconds,
         "temperature": temperature,
@@ -108,12 +163,13 @@ def mask_ai_agent_config(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     masked = cfg.copy()
     masked["api_key"] = ""
     masked["api_key_set"] = bool(key)
-    masked["api_key_hint"] = f"***{key[-4:]}" if len(key) >= 4 else ("***" if key else "")
+    masked["api_key_hint"] = "***" if key else ""
+    masked["endpoint"] = public_endpoint(cfg["endpoint"])
+    masked["tls_pem"] = ""
+    masked["tls_configured"] = bool(cfg["tls_pem"])
+    if cfg["tls_mode"] == "pin":
+        masked["tls_fingerprint"] = certificates(cfg["tls_pem"], single=True)[0].fingerprint(hashes.SHA256()).hex()
     return masked
-
-
-class AIAgentError(Exception):
-    """Raised when AI provider calls fail or return invalid data."""
 
 
 class AIAgentClient:
@@ -127,8 +183,10 @@ class AIAgentClient:
         "You must output JSON only."
     )
 
-    def __init__(self):
-        self._http = httpx.AsyncClient(verify=False)
+    def __init__(self, transport=None):
+        self._transport = transport
+        self._http = httpx.AsyncClient(verify=ssl.create_default_context(), trust_env=False,
+                                       follow_redirects=False, transport=transport)
 
     async def close(self):
         await self._http.aclose()
@@ -140,31 +198,52 @@ class AIAgentClient:
             '{"status":"ok","provider":"<provider>","message":"connected"}'
         )
         started = time.perf_counter()
+        if not cfg["model"] and cfg["provider"] in {"ollama", "openai_compatible"}:
+            models = await self.list_models(cfg)
+            if not models:
+                raise AIAgentError("The endpoint did not list any models. Enter a model name or install one on the server.")
+            cfg = {**cfg, "model": models[0]}
         content = await self._invoke_provider(cfg, prompt, max_tokens=90)
         elapsed_ms = int((time.perf_counter() - started) * 1000)
 
-        provider = str(cfg.get("provider", "") or "").lower()
-        data = _extract_json_obj(content)
-        ok = bool(data)
-        non_json_but_connected = False
-        if not ok and provider == "ollama" and isinstance(content, str) and content.strip():
-            # Ollama models may ignore strict JSON formatting in lightweight health checks.
-            # Treat this as connectivity success, while warning about output format.
-            ok = True
-            non_json_but_connected = True
+        non_json = not bool(_extract_json_obj(content))
         return {
-            "ok": ok,
+            "ok": bool(content.strip()),
             "latency_ms": elapsed_ms,
-            "provider": cfg.get("provider", ""),
-            "model": cfg.get("model", ""),
-            "message": (
-                "Connected (Ollama responded, but output was non-JSON)."
-                if non_json_but_connected
-                else ((data.get("message") if bool(data) else "Connected, but provider returned non-JSON output") or "connected")
-            ),
-            "raw_preview": content[:280],
-            "non_json_output": bool(non_json_but_connected or (not bool(data))),
+            "provider": cfg["provider"],
+            "model": cfg["model"],
+            "non_json_output": non_json,
+            "message": "The model replied in plain text." if non_json else "The model replied.",
         }
+
+    async def list_models(self, cfg: Dict[str, Any]) -> list[str]:
+        provider = cfg["provider"]
+        if provider not in {"openai", "openai_compatible", "ollama"}:
+            raise AIAgentError("Model discovery is available for Ollama and OpenAI-compatible APIs.")
+        url = provider_url(provider, cfg["endpoint"], "models")
+        data = await self._request_json("GET", url, cfg)
+        field, key = ("models", "name") if provider == "ollama" else ("data", "id")
+        items = data.get(field)
+        if not isinstance(items, list) or provider != "ollama" and not items and data.get("object") != "list":
+            raise AIAgentError("The endpoint did not return a compatible model catalog.")
+        names = (item.get(key) for item in items if isinstance(item, dict))
+        return sorted({name for name in names if isinstance(name, str) and name.isprintable() and 0 < len(name) <= 256})[:100]
+
+    async def discover_local(self):
+        async def probe(provider, endpoint):
+            cfg = {**default_ai_agent_config(), "provider": provider, "endpoint": endpoint,
+                   "timeout_seconds": 1.5, "auth_mode": "none"}
+            try:
+                models = await self.list_models(cfg)
+            except AIAgentError:
+                return None
+            return {"provider": provider, "endpoint": endpoint, "models": models}
+
+        found = await asyncio.gather(*(probe(provider, f"http://{host}:{port}")
+                                      for host in ("127.0.0.1", "[::1]")
+                                      for provider, port in (("ollama", 11434), ("openai_compatible", 1234),
+                                                             ("openai_compatible", 8000), ("openai_compatible", 8080))))
+        return [result for result in found if result is not None]
 
     async def analyze_finding(self, cfg: Dict[str, Any], finding: Dict[str, Any]) -> Dict[str, Any]:
         """Ask the model to triage a scanner finding and return a normalized verdict."""
@@ -301,7 +380,7 @@ class AIAgentClient:
         if provider not in SUPPORTED_PROVIDERS:
             raise AIAgentError(f"Unsupported provider: {provider}")
 
-        if provider == "openai":
+        if provider in {"openai", "openai_compatible"}:
             return await self._call_openai(cfg, prompt, max_tokens=max_tokens, timeout_s=timeout_s)
         if provider == "anthropic":
             return await self._call_anthropic(cfg, prompt, max_tokens=max_tokens, timeout_s=timeout_s)
@@ -312,66 +391,39 @@ class AIAgentClient:
         return await self._call_custom(cfg, prompt, timeout_s=timeout_s)
 
     async def _call_openai(self, cfg: Dict[str, Any], prompt: str, max_tokens: int, timeout_s: float) -> str:
-        endpoint = cfg.get("endpoint") or "https://api.openai.com/v1/chat/completions"
-        model = cfg.get("model") or "gpt-4o-mini"
-        key = str(cfg.get("api_key") or "").strip()
-        if not key:
-            raise AIAgentError("OpenAI API key is required")
-
-        headers = {
-            "Authorization": f"Bearer {key}",
-            "Content-Type": "application/json",
-        }
+        endpoint = provider_url(cfg["provider"], cfg["endpoint"], "generate")
+        model = cfg["model"] or ("gpt-4o-mini" if cfg["provider"] == "openai" else "")
+        if not model:
+            raise AIAgentError("Choose a model from the catalog or enter its name.")
         payload = {
             "model": model,
-            "temperature": float(cfg.get("temperature", 0.1) or 0.1),
+            "temperature": float(cfg["temperature"]),
             "max_tokens": max_tokens,
             "messages": [
                 {"role": "system", "content": self.SYSTEM_PROMPT},
                 {"role": "user", "content": prompt},
             ],
         }
-        data = await self._post_json(endpoint, headers, payload, timeout_s)
+        data = await self._request_json("POST", endpoint, cfg, payload, timeout_s)
         return _extract_openai_text(data)
 
     async def _call_anthropic(self, cfg: Dict[str, Any], prompt: str, max_tokens: int, timeout_s: float) -> str:
-        endpoint = cfg.get("endpoint") or "https://api.anthropic.com/v1/messages"
-        model = cfg.get("model") or "claude-3-5-sonnet-latest"
-        key = str(cfg.get("api_key") or "").strip()
-        if not key:
-            raise AIAgentError("Anthropic API key is required")
-
-        headers = {
-            "x-api-key": key,
-            "anthropic-version": "2023-06-01",
-            "Content-Type": "application/json",
-        }
+        endpoint = provider_url("anthropic", cfg["endpoint"], "generate")
+        model = cfg["model"] or "claude-3-5-sonnet-latest"
         payload = {
             "model": model,
             "max_tokens": max_tokens,
-            "temperature": float(cfg.get("temperature", 0.1) or 0.1),
+            "temperature": float(cfg["temperature"]),
             "system": self.SYSTEM_PROMPT,
             "messages": [{"role": "user", "content": prompt}],
         }
-        data = await self._post_json(endpoint, headers, payload, timeout_s)
+        data = await self._request_json("POST", endpoint, cfg, payload, timeout_s,
+                                        headers={"anthropic-version": "2023-06-01"})
         return _extract_anthropic_text(data)
 
     async def _call_gemini(self, cfg: Dict[str, Any], prompt: str, timeout_s: float) -> str:
         model = cfg.get("model") or "gemini-1.5-flash"
-        key = str(cfg.get("api_key") or "").strip()
-
-        endpoint = cfg.get("endpoint") or f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-        if "{model}" in endpoint:
-            endpoint = endpoint.replace("{model}", model)
-
-        if not key:
-            raise AIAgentError("Gemini API key is required")
-
-        join_char = "&" if "?" in endpoint else "?"
-        if "key=" not in endpoint:
-            endpoint = f"{endpoint}{join_char}key={key}"
-
-        headers = {"Content-Type": "application/json"}
+        endpoint = provider_url("gemini", cfg["endpoint"], "generate", model=model)
         payload = {
             "contents": [
                 {
@@ -381,18 +433,14 @@ class AIAgentClient:
                 }
             ],
             "generationConfig": {
-                "temperature": float(cfg.get("temperature", 0.1) or 0.1),
+                "temperature": float(cfg["temperature"]),
             },
         }
-        data = await self._post_json(endpoint, headers, payload, timeout_s)
+        data = await self._request_json("POST", endpoint, cfg, payload, timeout_s)
         return _extract_gemini_text(data)
 
     async def _call_ollama(self, cfg: Dict[str, Any], prompt: str, timeout_s: float) -> str:
-        endpoint = cfg.get("endpoint") or "http://127.0.0.1:11434/api/generate"
-        if endpoint.endswith("/"):
-            endpoint = endpoint[:-1]
-        if endpoint.endswith(":11434") or not endpoint.endswith("/api/generate"):
-            endpoint = endpoint + "/api/generate" if not endpoint.endswith("/api/generate") else endpoint
+        endpoint = provider_url("ollama", cfg["endpoint"], "generate")
 
         model = cfg.get("model") or "llama3.1:8b"
 
@@ -402,34 +450,27 @@ class AIAgentClient:
             "stream": False,
             "format": "json",
             "options": {
-                "temperature": float(cfg.get("temperature", 0.1) or 0.1),
+                "temperature": float(cfg["temperature"]),
             },
         }
-        data = await self._post_json(endpoint, {"Content-Type": "application/json"}, payload, timeout_s)
+        data = await self._request_json("POST", endpoint, cfg, payload, timeout_s)
         text = data.get("response")
         if not isinstance(text, str) or not text.strip():
             raise AIAgentError("Ollama response did not contain a text payload")
         return text
 
     async def _call_custom(self, cfg: Dict[str, Any], prompt: str, timeout_s: float) -> str:
-        endpoint = str(cfg.get("endpoint") or "").strip()
-        if not endpoint:
-            raise AIAgentError("Custom provider requires an endpoint URL")
-
-        headers = {"Content-Type": "application/json"}
-        key = str(cfg.get("api_key") or "").strip()
-        if key:
-            headers["Authorization"] = f"Bearer {key}"
+        endpoint = provider_url("custom", cfg["endpoint"], "generate")
 
         payload = {
             "provider": "custom",
             "model": cfg.get("model") or "",
             "system": self.SYSTEM_PROMPT,
             "prompt": prompt,
-            "temperature": float(cfg.get("temperature", 0.1) or 0.1),
+            "temperature": float(cfg["temperature"]),
             "format": "json",
         }
-        data = await self._post_json(endpoint, headers, payload, timeout_s)
+        data = await self._request_json("POST", endpoint, cfg, payload, timeout_s)
 
         for candidate_key in ("content", "text", "output", "response", "result"):
             val = data.get(candidate_key)
@@ -437,20 +478,46 @@ class AIAgentClient:
                 return val
         return json.dumps(data, ensure_ascii=True)
 
-    async def _post_json(self, endpoint: str, headers: Dict[str, str], payload: Dict[str, Any], timeout_s: float) -> Dict[str, Any]:
+    async def _request_json(self, method, url, cfg, payload=None, timeout_s=None, headers=None):
+        request_headers = {"Accept": "application/json", **(headers or {}), **auth_headers(cfg, url)}
+        timeout_s = timeout_s or float(cfg["timeout_seconds"])
+        client = self._http
+        if cfg["tls_mode"] != "system":
+            if origin(url) != origin(endpoint_url(cfg["provider"], cfg["endpoint"])):
+                raise AIAgentError("Certificate trust is limited to the configured HTTPS endpoint.")
+            context = tls_context(cfg["tls_mode"], cfg["tls_pem"])
+            client = httpx.AsyncClient(verify=context, trust_env=False, follow_redirects=False, transport=self._transport)
         try:
-            resp = await self._http.post(endpoint, headers=headers, json=payload, timeout=timeout_s)
-        except Exception as exc:
-            raise AIAgentError(f"Connection failed: {exc}") from exc
-
-        if resp.status_code >= 400:
-            text = resp.text[:400]
-            raise AIAgentError(f"Provider returned {resp.status_code}: {text}")
-
-        try:
-            return resp.json()
-        except Exception as exc:
-            raise AIAgentError(f"Invalid JSON response from provider: {exc}") from exc
+            async with asyncio.timeout(timeout_s), client.stream(
+                method, url, headers=request_headers, json=payload, timeout=timeout_s
+            ) as response:
+                status = response.status_code
+                if 300 <= status < 400:
+                    raise AIAgentError("The endpoint redirected the request. Enter its final URL.")
+                if status in {401, 403}:
+                    raise AIAgentError(f"Endpoint returned HTTP {status}. Check Authentication and model access.")
+                if not response.is_success:
+                    raise AIAgentError(f"Endpoint returned HTTP {status}. Check the endpoint path and model.")
+                body = bytearray()
+                async for chunk in response.aiter_bytes(chunk_size=16_384):
+                    if len(body) + len(chunk) > 2 * 1024 * 1024:
+                        raise AIAgentError("The model response exceeded the 2 MiB limit.")
+                    body.extend(chunk)
+            data = json.loads(body)
+            if not isinstance(data, dict):
+                raise ValueError()
+            return data
+        except (TimeoutError, httpx.TimeoutException) as exc:
+            raise AIAgentError("The AI endpoint timed out.") from exc
+        except httpx.HTTPError as exc:
+            if "CERTIFICATE_VERIFY_FAILED" in str(exc):
+                raise AIAgentError("TLS verification failed. Check the hostname and certificate chain or configure trust in Settings.") from exc
+            raise AIAgentError("Could not connect to the AI endpoint. Check its address and service.") from exc
+        except (ValueError, RecursionError) as exc:
+            raise AIAgentError("The endpoint did not return a JSON object.") from exc
+        finally:
+            if client is not self._http:
+                await client.aclose()
 
 
 def _extract_openai_text(data: Dict[str, Any]) -> str:

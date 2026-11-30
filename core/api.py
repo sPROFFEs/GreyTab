@@ -30,6 +30,7 @@ from core.ai_agent import (
     mask_ai_agent_config,
     normalize_ai_agent_config,
 )
+from core.ai_connection import endpoint_url, inspect_certificate
 from core import extras as gx
 from core.burp_extensions import MAX_ARCHIVE_BYTES, inspect_burp_archive
 from core import webhook_site
@@ -823,18 +824,14 @@ async def update_app_config(req: ConfigUpdate):
 
     if req.ai_agent is not None:
         current_ai_cfg = get_ai_agent_config()
-        merged_ai_cfg = normalize_ai_agent_config(req.ai_agent, existing=current_ai_cfg)
+        try:
+            merged_ai_cfg = normalize_ai_agent_config(req.ai_agent, existing=current_ai_cfg)
+            if merged_ai_cfg["endpoint"]:
+                merged_ai_cfg["endpoint"] = endpoint_url(merged_ai_cfg["provider"], merged_ai_cfg["endpoint"])
+        except AIAgentError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
         save_user_config({"ai_agent": merged_ai_cfg})
-        changes["ai_agent"] = {
-            "enabled": merged_ai_cfg.get("enabled", False),
-            "provider": merged_ai_cfg.get("provider", ""),
-            "model": merged_ai_cfg.get("model", ""),
-            "endpoint": merged_ai_cfg.get("endpoint", ""),
-            "verify_findings": merged_ai_cfg.get("verify_findings", True),
-            "review_scope": merged_ai_cfg.get("review_scope", "ambiguous_or_high"),
-            "max_reviews_per_scan": merged_ai_cfg.get("max_reviews_per_scan", 20),
-            "cache_enabled": merged_ai_cfg.get("cache_enabled", True),
-        }
+        changes["ai_agent"] = mask_ai_agent_config(merged_ai_cfg)
 
     return {
         "status": "ok",
@@ -847,14 +844,38 @@ async def update_app_config(req: ConfigUpdate):
 async def test_ai_connection(req: AITestRequest):
     """Test AI agent connectivity with the provided (or saved) configuration."""
     base_cfg = get_ai_agent_config()
-    merged_cfg = normalize_ai_agent_config(req.config or {}, existing=base_cfg)
     try:
+        merged_cfg = normalize_ai_agent_config(req.config or {}, existing=base_cfg)
         result = await ai_agent.test_connection(merged_cfg)
         return {"status": "ok", "result": result}
     except AIAgentError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=400, detail=str(e)) from e
+
+
+@app.post("/api/ai/discover")
+async def discover_ai_endpoints():
+    return {"endpoints": await ai_agent.discover_local()}
+
+
+@app.post("/api/ai/models")
+async def list_ai_models(req: AITestRequest):
+    try:
+        cfg = normalize_ai_agent_config(req.config or {}, existing=get_ai_agent_config())
+        return {"models": await ai_agent.list_models(cfg)}
+    except AIAgentError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+
+
+class AIInspectCertificateRequest(BaseModel):
+    endpoint: str
+
+
+@app.post("/api/ai/certificate")
+async def inspect_ai_certificate(req: AIInspectCertificateRequest):
+    try:
+        return await inspect_certificate(req.endpoint.strip())
+    except AIAgentError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
 
 
 @app.post("/api/ai/analyze_finding")

@@ -96,7 +96,15 @@ Match & Replace edits request/response headers, text bodies and supported reques
 
 Token Watcher captures configured response-body/cookie values and injects a header into subsequent proxy requests to the same captured hostname. It does not inject that token into other hosts.
 
-AI is optional and disabled by default. Configure provider, endpoint, model and key under Settings → AI Agent Integration. Supported adapters: OpenAI, Anthropic, Gemini, Ollama and custom endpoints. Explain, diff, payload suggestion and triage send the selected audit evidence to that configured endpoint. Keys are masked in API settings responses and stored in a private local configuration file. Live provider availability depends on your account and model.
+AI is optional and disabled by default. Configure it in **Settings → AI Agent Integration**. **Find local endpoints** checks IPv4 and IPv6 loopback on the machine running GreyTab. It looks for Ollama on port 11434 and OpenAI-compatible model APIs on ports 1234, 8000 and 8080. These checks use anonymous catalog requests. For a service on another VM, a LAN host or a custom port, enter its HTTP or HTTPS URL from GreyTab's point of view.
+
+Choose **Ollama** for its native API or **OpenAI-compatible** for services such as LM Studio or vLLM. Enter the base URL, a base with a reverse-proxy prefix, or the full model API endpoint. **List models** uses the configured endpoint and authentication. Pick a model or enter its ID manually. **Test Connection** sends a short prompt to the selected model. OpenAI, Anthropic, Gemini and the custom JSON adapter remain available.
+
+**Authentication** supports the provider default, none, Bearer, HTTP Basic, a custom header such as `X-API-Key`, and Cloudflare Access service tokens. Basic takes a username and password. Cloudflare Access takes the service token client ID and secret. Credentials go in the corresponding fields and are withheld from settings responses. GreyTab stores them in its private local configuration file. Credentials sent outside loopback require HTTPS. Changing the provider, origin or authentication identity requires re-entering a saved secret.
+
+GreyTab uses system certificate trust for HTTPS. For private TLS, open **HTTPS certificate trust** and paste a public PEM bundle containing the required CA or intermediate. To trust one self-signed or privately issued server certificate, use **Exact server certificate**, inspect the fingerprint, compare it with the server administrator and choose **Use this certificate**. The exception is scoped to the configured scheme, hostname and port. Hostname and expiration checks still apply. After a certificate renewal, inspect and confirm the new exact certificate. The upstream server should serve its chain, or you can supply the required intermediate PEM. This follows PrAImate's per-origin trust approach. [PrAImate host TLS](https://github.com/sPROFFEs/PrAImate/tree/27a49b63947f64979f6b0b448b7cee0bbfb96c9f/internal/hosttls)
+
+Enabled AI workflows send selected evidence to the configured endpoint. Use a model service suitable for that data.
 
 ## Limits
 
