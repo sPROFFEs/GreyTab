@@ -51,7 +51,12 @@ class Target(BaseHTTPRequestHandler):
             elif self.path == '/model-api/v1/models':
                 data = {'object': 'list', 'data': [{'id': 'qa-local'}]}
             else:
-                data = {'choices': [{'message': {'content': '{"status":"ok"}'}}]}
+                request = json.loads(body)
+                if request['max_tokens'] < 1024 or request['model'] == 'qa-reasoning-only':
+                    data = {'choices': [{'message': {'content': None, 'reasoning_content': 'fixture reasoning'},
+                                         'finish_reason': 'length'}]}
+                else:
+                    data = {'choices': [{'message': {'content': 'OK'}, 'finish_reason': 'stop'}]}
             content = json.dumps(data).encode()
             self.send_response(status)
             self.send_header('Content-Type', 'application/json')
@@ -321,9 +326,21 @@ async def check_ai_connection(page, output, ok):
     await wait(page, 'document.querySelector("#ai-model").value === "qa-local"')
     await page.click('#btn-ai-test')
     await wait(page, 'document.querySelector("#ai-status").textContent.includes("Connected (openai_compatible/qa-local)")')
+    await page.fill('#ai-model', 'qa-reasoning-only')
+    await page.click('#btn-ai-test')
+    await wait(page, 'document.querySelector("#ai-status").textContent.includes("output token limit")')
+    assert 'Endpoint connected' in await page.inner_text('#ai-status')
+    for width in (320, 380, 1440):
+        await page.set_viewport_size({'width': width, 'height': 960})
+        status = page.locator('#ai-status')
+        await status.scroll_into_view_if_needed()
+        bounds = await status.bounding_box()
+        assert bounds and bounds['x'] >= 0 and bounds['x'] + bounds['width'] <= width + 1, bounds
+        await page.screenshot(path=output / f'ai-output-warning-{width}.png', animations='disabled')
+    await page.fill('#ai-model', 'qa-local')
     await page.click('#btn-ai-save')
     await wait(page, 'document.querySelector("#ai-api-key").placeholder === "Saved credential"')
-    ok('AI model catalog and connection work over verified pinned HTTPS with a custom authentication header')
+    ok('AI over pinned HTTPS lists models, retries token-limited replies and reports missing final text')
 
 
 async def check_workspace_drafts(context, page, output, ok):

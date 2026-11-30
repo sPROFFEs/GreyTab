@@ -2012,6 +2012,8 @@ function bindAiSettingsHandlers() {
                 if (result.model && !dom.aiModel.value && payload.provider === dom.aiProvider.value
                     && payload.endpoint === dom.aiEndpoint.value.trim()) dom.aiModel.value = result.model;
                 setAiStatus(`Connected (${result.provider || 'ai'}/${result.model || 'default'}) ${latencyTxt}`, 'ok');
+            } else if (result.connected) {
+                setAiStatus(`Endpoint connected (${latencyTxt}). ${result.message}`, 'warn');
             } else {
                 setAiStatus(`The endpoint returned an empty model response (${latencyTxt}).`, 'warn');
             }

@@ -44,6 +44,8 @@ The updater tests cover version comparison, GitHub rate-limit fallback, checksum
 
 The AI connection tests use local HTTPS fixtures for exact server certificate trust and for a leaf signed by a private intermediate omitted from the served chain. They check hostname verification, credential scope and loopback-only discovery. The pinned Chromium inspection run confirms the certificate fingerprint, lists models through the trusted endpoint and sends a test prompt with a synthetic authentication secret.
 
+The OpenAI-compatible fixture first replies with reasoning and a token-limit finish. The connection test must retry and accept the final text. A fixture that returns reasoning on both attempts must display a reachable endpoint and an output-limit warning.
+
 ## Installation validation
 
 Build with `python3 scripts/build_release.py --output /tmp/greytab-dist` and verify `SHA256SUMS` and `SHA256SUMS.aarch64`. Extract the archive for the current architecture into a disposable directory with spaces in its name. Run `.venv/bin/python tests/install_smoke.py "/tmp/GreyTab Install" --output /tmp/greytab-install-qa --archive "/tmp/greytab-dist/greytab-linux-$(uname -m).tar.gz"` with ports 8080 and 8443 available. The script installs the package with isolated command and desktop paths. It checks versions, backend shutdown, persistence of a saved session and invalidation of stale bytecode after reinstalling. With `--archive`, it also applies that verified archive through the installed updater and checks the saved profile and session.

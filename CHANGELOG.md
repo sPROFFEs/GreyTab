@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.1 — 2026-11-30
+
+- Retry the OpenAI-compatible connection test once when a model reaches the token limit or replies with reasoning alone. Report a reachable endpoint separately from a final text reply.
+
 ## 0.8.0 — 2026-11-30
 
 - Detect Ollama and OpenAI-compatible services on loopback, list models on configured endpoints and test a selected model with a small prompt.

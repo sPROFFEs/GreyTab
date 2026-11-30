@@ -172,6 +172,14 @@ def mask_ai_agent_config(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     return masked
 
 
+class OpenAITextUnavailable(AIAgentError):
+    """A completion was received without a final text reply."""
+
+    def __init__(self, message: str, *, retryable: bool = False):
+        super().__init__(message)
+        self.retryable = retryable
+
+
 class AIAgentClient:
     """Thin wrapper around provider-specific chat/generation APIs."""
 
@@ -203,6 +211,8 @@ class AIAgentClient:
             if not models:
                 raise AIAgentError("The endpoint did not list any models. Enter a model name or install one on the server.")
             cfg = {**cfg, "model": models[0]}
+        if cfg["provider"] in {"openai", "openai_compatible"}:
+            return await self._test_openai_connection(cfg, started)
         content = await self._invoke_provider(cfg, prompt, max_tokens=90)
         elapsed_ms = int((time.perf_counter() - started) * 1000)
 
@@ -215,6 +225,25 @@ class AIAgentClient:
             "non_json_output": non_json,
             "message": "The model replied in plain text." if non_json else "The model replied.",
         }
+
+    async def _test_openai_connection(self, cfg, started):
+        endpoint = provider_url(cfg["provider"], cfg["endpoint"], "generate")
+        model = cfg["model"] or "gpt-4o-mini"
+        token_field = "max_completion_tokens" if origin(endpoint) == ("https", "api.openai.com", 443) else "max_tokens"
+        payload = {"model": model, "stream": False,
+                   "messages": [{"role": "user", "content": "Reply with only OK."}]}
+        for budget in (256, 1024):
+            data = await self._request_json("POST", endpoint, cfg, {**payload, token_field: budget})
+            try:
+                content = _extract_openai_text(data)
+            except OpenAITextUnavailable as error:
+                if error.retryable and budget == 256:
+                    continue
+                return {"ok": False, "connected": True, "provider": cfg["provider"], "model": model,
+                        "latency_ms": int((time.perf_counter() - started) * 1000), "message": str(error)}
+            return {"ok": True, "connected": True, "provider": cfg["provider"], "model": model,
+                    "latency_ms": int((time.perf_counter() - started) * 1000),
+                    "non_json_output": not bool(_extract_json_obj(content)), "message": "The model replied."}
 
     async def list_models(self, cfg: Dict[str, Any]) -> list[str]:
         provider = cfg["provider"]
@@ -522,25 +551,38 @@ class AIAgentClient:
 
 def _extract_openai_text(data: Dict[str, Any]) -> str:
     choices = data.get("choices")
-    if not isinstance(choices, list) or not choices:
-        raise AIAgentError("OpenAI response missing choices")
-
-    msg = choices[0].get("message", {})
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+        raise AIAgentError("The endpoint did not return an OpenAI Chat Completions response. Check the provider and URL.")
+    choice = choices[0]
+    msg = choice.get("message")
+    if not isinstance(msg, dict):
+        if isinstance(choice.get("text"), str) and choice["text"].strip():
+            return choice["text"]
+        raise AIAgentError("The OpenAI response did not include a completion message. Check the endpoint URL.")
     content = msg.get("content")
-    if isinstance(content, str):
+    if isinstance(content, str) and content.strip():
         return content
 
     if isinstance(content, list):
         parts = []
         for part in content:
-            if isinstance(part, dict):
+            if isinstance(part, dict) and part.get("type") in (None, "text", "output_text"):
                 txt = part.get("text")
-                if isinstance(txt, str):
+                if isinstance(txt, str) and txt.strip():
                     parts.append(txt)
         if parts:
             return "\n".join(parts)
 
-    raise AIAgentError("OpenAI response did not include textual content")
+    finish = choice.get("finish_reason")
+    if finish == "content_filter" or msg.get("refusal"):
+        raise OpenAITextUnavailable("The model refused the request or filtered the reply.")
+    if finish in ("tool_calls", "function_call") or msg.get("tool_calls") or msg.get("function_call"):
+        raise OpenAITextUnavailable("The model requested a tool call. Choose a model or endpoint that returns chat text.")
+    if finish == "length":
+        raise OpenAITextUnavailable("The model reached its output token limit before returning final text.", retryable=True)
+    if msg.get("reasoning") or msg.get("reasoning_content"):
+        raise OpenAITextUnavailable("The model returned reasoning without a final text reply.", retryable=True)
+    raise OpenAITextUnavailable("The endpoint returned an empty chat message. Check the model and its chat template.")
 
 
 def _extract_anthropic_text(data: Dict[str, Any]) -> str:

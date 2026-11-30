@@ -17,6 +17,58 @@ from core.ai_agent import AIAgentClient, normalize_ai_agent_config
 from core.ai_connection import AIAgentError, auth_headers, inspect_certificate, provider_url
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider,endpoint,budget_field", [
+    ("openai", "", "max_completion_tokens"),
+    ("openai_compatible", "http://127.0.0.1:1234/v1", "max_tokens"),
+])
+async def test_openai_connection_retries_token_limited_reply(provider, endpoint, budget_field):
+    budgets = []
+
+    def reply(request):
+        payload = json.loads(request.content)
+        budgets.append(payload[budget_field])
+        assert payload["messages"] == [{"role": "user", "content": "Reply with only OK."}]
+        assert payload["stream"] is False
+        if budgets == [256]:
+            message = {"content": None, "reasoning_content": "internal reasoning"}
+            return httpx.Response(200, json={"choices": [{"message": message, "finish_reason": "length"}]})
+        message = {"content": [{"type": "text", "text": "OK"}]}
+        return httpx.Response(200, json={"choices": [{"message": message, "finish_reason": "stop"}]})
+
+    client = AIAgentClient(httpx.MockTransport(reply))
+    try:
+        config = normalize_ai_agent_config({"provider": provider, "endpoint": endpoint, "model": "local-fixture",
+                                            "auth_mode": "none"})
+        status = await client.test_connection(config)
+        assert status["ok"] and status["connected"] and budgets == [256, 1024]
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("message,diagnostic,attempts", [
+    ({"content": " ", "reasoning": "private reasoning"}, "reasoning without a final text reply", 2),
+    ({"content": None, "refusal": "private refusal"}, "refused the request", 1),
+    ({"content": None, "tool_calls": [{"id": "fixture"}]}, "requested a tool call", 1),
+    ({"content": None}, "empty chat message", 1),
+])
+async def test_openai_connection_reports_reachable_model_without_final_text(message, diagnostic, attempts):
+    calls = []
+
+    def reply(request):
+        calls.append(request)
+        return httpx.Response(200, json={"choices": [{"message": message, "finish_reason": "stop"}]})
+
+    client = AIAgentClient(httpx.MockTransport(reply))
+    try:
+        status = await client.test_connection(normalize_ai_agent_config({"provider": "openai_compatible", "model": "qa"}))
+        assert status["connected"] and not status["ok"] and len(calls) == attempts
+        assert diagnostic in status["message"] and "private" not in str(status)
+    finally:
+        await client.close()
+
+
 def make_certificate(name, issuer=None, ca=False):
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)])
