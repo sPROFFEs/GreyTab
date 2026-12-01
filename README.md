@@ -4,12 +4,12 @@
   <p>A Linux browser workspace for web security testing.</p>
 </div>
 
-GreyTab combines an intercepting HTTP/HTTPS proxy, request replay, fuzzing, scanning and external tools in a Chromium extension. Version **0.8.1** supports **Linux x86_64 and ARM64** and installs a dedicated **Chromium 156.0.8078.79** and **Python 3.13.18** for the host architecture.
+GreyTab combines an intercepting HTTP/HTTPS proxy, request replay, fuzzing, scanning and external tools in a Chromium extension. Version **0.9.0** supports **Linux x86_64 and ARM64** and installs a dedicated **Chromium 156.0.8078.79** and **Python 3.13.18** for the host architecture.
 
 ## Install
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/sPROFFEs/GreyTab/v0.8.1/quickstart.sh | bash
+curl -fsSL https://raw.githubusercontent.com/sPROFFEs/GreyTab/v0.9.0/quickstart.sh | bash
 ```
 
 Launch **GreyTab** from your application menu, or run `~/.local/bin/greytab`. The workspace opens in a separate window alongside Chromium. Create or resume a session there, then choose **Browser** to return to browsing. Use `greytab --side-panel` to open GreyTab from the browser toolbar on demand. `greytab --check` checks the installation and `greytab --version` prints the version.
@@ -22,9 +22,11 @@ The installer selects the matching release archive and verifies its SHA-256. It 
 
 ## Workspace
 
+Use **Tools** or **Ctrl+K** to jump to any view. Proxy, History, Repeater and Webhook stay visible in the narrow panel.
+
 | View | Available workflows |
 | --- | --- |
-| Proxy | Intercept, edit, forward and drop requests and responses; recover queued interceptions when reopening the panel. Turning interception off forwards pending messages. |
+| Proxy | Intercept, edit, forward and drop requests and responses. Mark a paused request to intercept its response. Recover queued interceptions when reopening the panel. |
 | History | Paged HTTP/HTTPS history with live pause, session-wide URL and note search, content filters, an exchange inspector, site map, HAR and findings reports. |
 | Repeater | Independent tabs with preserved destinations, editable raw HTTP, redirect control, static response preview, consecutive-response diff and optional AI explanation. |
 | Intruder | Sniper, Battering Ram, Pitchfork and Cluster Bomb; lists, numeric ranges and wordlists; concurrency control and grep extraction. |
@@ -50,7 +52,11 @@ The captures below show GreyTab running against local test data in the pinned Ch
 ![GreyTab desktop History and Inspector with paged traffic, a resizable divider and repeated query parameters](docs/screenshots/history-inspector.png)
 
 <details>
-<summary>See Repeater, Webhook, Extensions, Site Map and the narrow side panel</summary>
+<summary>See Proxy, Repeater, Webhook, Extensions, Site Map and the narrow side panel</summary>
+
+**Proxy** can pause the response to a single queued request from its context menu.
+
+<img src="docs/screenshots/proxy-response-menu.png" alt="GreyTab Proxy context menu with the Intercept response to this request action" width="380">
 
 **Repeater** displays an editable HTTP request alongside its response, status and elapsed time.
 
@@ -68,9 +74,9 @@ The captures below show GreyTab running against local test data in the pinned Ch
 
 ![GreyTab Site Map with a host expanded to show its recorded paths and request counts](docs/screenshots/site-map.png)
 
-**Narrow side panel** stacks History and Inspector so you can keep working alongside the target page.
+**Narrow side panel** opens the selected exchange at full width. **Back to History** returns to the selected row.
 
-<img src="docs/screenshots/history-side-panel.png" alt="GreyTab in a 380-pixel panel with History stacked above the Inspector and its note editor" width="380">
+<img src="docs/screenshots/history-side-panel.png" alt="GreyTab full-width exchange inspector and note editor in a 380-pixel panel" width="380">
 
 </details>
 
@@ -96,7 +102,7 @@ The browser suite loads the actual extension in the pinned Chromium and exercise
 - [Testing and release checks](docs/TESTING.md)
 - [Scanner lab regression](regression/README.md)
 - [Release procedure](docs/RELEASE.md)
-- [0.8.1 QA results and limitations](docs/QA-0.8.1.md)
+- [0.9.0 QA results and limitations](docs/QA-0.9.0.md)
 - [Changes](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
 GreyTab covers several everyday Burp-style workflows. It does not claim Burp Suite feature parity or equivalent scanner accuracy; see the documented limits and test evidence.

@@ -1752,6 +1752,9 @@ const settingsState = {
     aiDiscovered: [],
     aiInspected: null,
     aiAccepted: null,
+    aiDirty: false,
+    aiRevision: 0,
+    aiTest: null,
 };
 
 function aiProviderDefaults(provider) {
@@ -1794,12 +1797,22 @@ function getAiProviderHint(provider) {
     return 'Ollama local/LAN: for example http://127.0.0.1:11434/api/generate or http://VM_IP:11434/api/generate.';
 }
 
-function setAiStatus(text, type = '') {
-    if (!dom.aiStatus) return;
+function setAiStatus(text, type = '', details = '') {
+    const panel = $('#ai-diagnostics');
+    panel.hidden = !text;
+    panel.dataset.state = type;
     dom.aiStatus.textContent = text || '';
-    dom.aiStatus.className = 'settings-note';
-    if (type === 'ok') dom.aiStatus.classList.add('settings-note--ok');
-    if (type === 'warn') dom.aiStatus.classList.add('settings-note--warn');
+    const meta = $('#ai-test-meta');
+    meta.textContent = details;
+    meta.hidden = !details;
+}
+
+function markAiDirty() {
+    settingsState.aiDirty = true;
+    settingsState.aiRevision++;
+    $('#ai-draft').textContent = 'Unsaved changes';
+    if (settingsState.aiTest) cancelAiTest('Test cancelled because the settings changed.');
+    else setAiStatus('');
 }
 
 function applyAiSettingsToForm(aiCfg) {
@@ -1811,6 +1824,9 @@ function applyAiSettingsToForm(aiCfg) {
     if (dom.aiModel) dom.aiModel.value = cfg.model || '';
     if (dom.aiEndpoint) dom.aiEndpoint.value = cfg.endpoint || '';
     if (dom.aiTimeout) dom.aiTimeout.value = String(cfg.timeout_seconds || 20);
+    $('#ai-test-budget').value = String(cfg.connection_test_max_tokens || 1024);
+    settingsState.aiDirty = false;
+    $('#ai-draft').textContent = '';
     if (dom.aiTemperature) dom.aiTemperature.value = String(cfg.temperature ?? 0.1);
     if (dom.aiReviewScope) dom.aiReviewScope.value = String(cfg.review_scope || 'ambiguous_or_high');
     if (dom.aiMaxReviews) dom.aiMaxReviews.value = String(cfg.max_reviews_per_scan ?? 20);
@@ -1845,6 +1861,7 @@ function collectAiSettingsPayload() {
         model: (dom.aiModel?.value || '').trim(),
         endpoint: (dom.aiEndpoint?.value || '').trim(),
         timeout_seconds: Number.isFinite(timeoutValue) ? timeoutValue : 20,
+        connection_test_max_tokens: Number($('#ai-test-budget').value || 1024),
         temperature: Number.isFinite(temperatureValue) ? temperatureValue : 0.1,
         review_scope: String(dom.aiReviewScope?.value || 'ambiguous_or_high'),
         max_reviews_per_scan: Number.isFinite(Number(dom.aiMaxReviews?.value))
@@ -1877,6 +1894,7 @@ function handleAiProviderChange() {
     dom.aiModel.placeholder = defaults.model;
     dom.aiEndpoint.placeholder = defaults.endpoint;
     $('#btn-ai-models').hidden = !['ollama', 'openai', 'openai_compatible'].includes(provider);
+    $('#ai-budget-group').hidden = !['openai', 'openai_compatible'].includes(provider);
 }
 
 function aiEndpointOrigin() {
@@ -1924,7 +1942,105 @@ async function performAiConnectionAction(button, action) {
     }
 }
 
+function updateAiTestActions() {
+    dom.btnAiTest.disabled = Boolean(settingsState.aiTest);
+    $('#btn-ai-cancel').hidden = !settingsState.aiTest;
+}
+
+function cancelAiTest(message = 'Connection test cancelled.') {
+    const test = settingsState.aiTest;
+    if (!test) return;
+    settingsState.aiTest = null;
+    updateAiTestActions();
+    setAiStatus(message);
+    if (test.id) apiRequest('DELETE', '/api/ai/test-jobs/' + test.id).catch(() => {});
+}
+
+function showAiTestResult(result) {
+    const details = [];
+    if (Number.isFinite(result.latency_ms)) details.push(`${result.latency_ms} ms`);
+    if (Number.isFinite(result.attempts)) details.push(`${result.attempts} request${result.attempts === 1 ? '' : 's'}`);
+    if (Number.isFinite(result.token_budget)) details.push(`${result.token_budget} output tokens reserved`);
+    if (result.streamed) details.push('Event stream');
+    if (result.ok) {
+        if (result.model && !dom.aiModel.value) {
+            dom.aiModel.value = result.model;
+            settingsState.aiDirty = true;
+            settingsState.aiRevision++;
+            $('#ai-draft').textContent = 'Unsaved changes';
+        }
+        setAiStatus(`Connected (${result.provider || 'ai'}/${result.model || 'default'})`, 'ok', details.join(' · '));
+    } else {
+        const warning = result.message || 'The model returned an empty reply.';
+        setAiStatus(`Endpoint connected. ${warning}`, 'warn', details.join(' · '));
+    }
+}
+
+async function startAiTest() {
+    if (settingsState.aiTest) return;
+    const test = {};
+    settingsState.aiTest = test;
+    updateAiTestActions();
+    setAiStatus('Starting connection test…');
+    try {
+        const config = collectAiSettingsPayload();
+        const {id} = await apiRequest('POST', '/api/ai/test-jobs', {config});
+        test.id = id;
+        const path = '/api/ai/test-jobs/' + id;
+        if (settingsState.aiTest !== test) {
+            apiRequest('DELETE', path).catch(() => {});
+            return;
+        }
+
+        const phases = {starting: 'Starting connection test…', catalog: 'Reading the model catalog…',
+            generating: 'Waiting for the model to reply…', retrying: 'Retrying with compatible generation settings…'};
+        const kinds = {context: 'Context window', tls: 'TLS certificate', authentication: 'Authentication',
+            configuration: 'Settings', protocol: 'Response format', network: 'Network', timeout: 'Timeout',
+            endpoint: 'Endpoint URL', upstream: 'Model server'};
+        const deadline = Date.now() + (config.timeout_seconds + 10) * 1000;
+        let failures = 0;
+        while (settingsState.aiTest === test && Date.now() < deadline) {
+            let status;
+            try {
+                status = await apiRequest('GET', path);
+                failures = 0;
+            } catch (error) {
+                if (++failures >= 3 || error.message.startsWith('HTTP 404:')) throw error;
+            }
+            if (settingsState.aiTest !== test) return;
+            if (status?.state === 'complete') {
+                showAiTestResult(status.result);
+                return;
+            }
+            if (status?.state === 'failed') {
+                setAiStatus(status.error.message, 'warn', kinds[status.error.kind] || 'Connection test');
+                return;
+            }
+            if (status?.state === 'cancelled') {
+                setAiStatus('Connection test cancelled.');
+                return;
+            }
+            setAiStatus(status ? phases[status.phase] || phases.starting : 'Waiting for GreyTab to reconnect…');
+            await new Promise(resolve => setTimeout(resolve, 750));
+        }
+        if (settingsState.aiTest === test) cancelAiTest('The connection test timed out.');
+    } catch (error) {
+        if (settingsState.aiTest === test) setAiStatus(error.message, 'warn');
+    } finally {
+        if (settingsState.aiTest === test) {
+            settingsState.aiTest = null;
+            updateAiTestActions();
+        }
+    }
+}
+
 function bindAiSettingsHandlers() {
+    const form = $('#ai-connection-form');
+    form.addEventListener('input', markAiDirty);
+    form.addEventListener('change', event => {
+        if (event.target.id !== 'ai-discovered') markAiDirty();
+    });
+    $('#btn-ai-cancel').addEventListener('click', () => cancelAiTest());
     dom.aiProvider.addEventListener('change', () => {
         handleAiProviderChange();
         invalidateAiEndpoint();
@@ -1957,14 +2073,18 @@ function bindAiSettingsHandlers() {
         handleAiProviderChange();
         renderAiConnectionOptions();
         showAiModels(entry.models);
+        markAiDirty();
         setAiStatus(entry.models.length ? 'Choose a model or enter its name.' : 'The endpoint returned an empty model list.');
     });
     $('#btn-ai-models').addEventListener('click', event => performAiConnectionAction(event.currentTarget, async () => {
+        const revision = settingsState.aiRevision;
         const config = collectAiSettingsPayload();
         setAiStatus('Loading models…');
         const {models} = await apiRequest('POST', '/api/ai/models', {config});
-        if (config.provider !== dom.aiProvider.value || config.endpoint !== dom.aiEndpoint.value.trim()) return;
+        if (revision !== settingsState.aiRevision) return;
+        const previous = dom.aiModel.value;
         showAiModels(models);
+        if (dom.aiModel.value !== previous) markAiDirty();
         setAiStatus(models.length ? `${models.length} models loaded. Choose one in Model.` : 'The endpoint returned an empty model list.');
     }));
     $('#btn-ai-inspect-cert').addEventListener('click', event => performAiConnectionAction(event.currentTarget, async () => {
@@ -1977,6 +2097,7 @@ function bindAiSettingsHandlers() {
     }));
     $('#btn-ai-trust-cert').addEventListener('click', () => {
         settingsState.aiAccepted = settingsState.aiInspected;
+        markAiDirty();
         $('#ai-certificate-details').textContent = `Selected SHA-256 ${settingsState.aiAccepted.fingerprint}. Test the connection or save these settings.`;
         $('#btn-ai-trust-cert').hidden = true;
     });
@@ -1985,42 +2106,17 @@ function bindAiSettingsHandlers() {
         if (dom.aiApiKey) dom.aiApiKey.value = '';
     });
 
-    dom.btnAiSave?.addEventListener('click', async () => {
-        setAiStatus('Saving...', '');
-        try {
-            const payload = collectAiSettingsPayload();
-            await apiRequest('POST', '/api/config', { ai_agent: payload });
-            setAiStatus('AI settings saved.', 'ok');
-            const cfg = await apiRequest('GET', '/api/config');
-            applyAiSettingsToForm(cfg.ai_agent || {});
-        } catch (e) {
-            setAiStatus(`Error: ${e.message}`, 'warn');
-        }
-    });
+    dom.btnAiSave.addEventListener('click', event => performAiConnectionAction(event.currentTarget, async () => {
+        const revision = settingsState.aiRevision;
+        const payload = collectAiSettingsPayload();
+        setAiStatus('Saving AI settings…');
+        const result = await apiRequest('POST', '/api/config', {ai_agent: payload});
+        if (revision !== settingsState.aiRevision) return;
+        applyAiSettingsToForm(result.changes.ai_agent);
+        setAiStatus('AI settings saved.', 'ok');
+    }));
 
-    dom.btnAiTest?.addEventListener('click', async () => {
-        setAiStatus('Testing connection...', '');
-        try {
-            const payload = collectAiSettingsPayload();
-            const res = await apiRequest('POST', '/api/ai/test', { config: payload });
-            const result = (res && typeof res === 'object' && res.result && typeof res.result === 'object')
-                ? res.result
-                : (res && typeof res === 'object' ? res : {});
-            const latency = Number(result.latency_ms);
-            const latencyTxt = Number.isFinite(latency) ? `${latency}ms` : 'n/a';
-            if (result.ok) {
-                if (result.model && !dom.aiModel.value && payload.provider === dom.aiProvider.value
-                    && payload.endpoint === dom.aiEndpoint.value.trim()) dom.aiModel.value = result.model;
-                setAiStatus(`Connected (${result.provider || 'ai'}/${result.model || 'default'}) ${latencyTxt}`, 'ok');
-            } else if (result.connected) {
-                setAiStatus(`Endpoint connected (${latencyTxt}). ${result.message}`, 'warn');
-            } else {
-                setAiStatus(`The endpoint returned an empty model response (${latencyTxt}).`, 'warn');
-            }
-        } catch (e) {
-            setAiStatus(`Test failed: ${e.message}`, 'warn');
-        }
-    });
+    dom.btnAiTest.addEventListener('click', startAiTest);
 
     dom.btnAiClearCache?.addEventListener('click', async () => {
         setAiStatus('Clearing AI cache...', '');
@@ -2039,8 +2135,7 @@ async function loadSettings() {
         const portInput = $('#settings-proxy-port');
         if (portInput) portInput.value = cfg.proxy_port || 8080;
         updateProxyStatus();
-        applyAiSettingsToForm(cfg.ai_agent || {});
-        handleAiProviderChange();
+        if (!settingsState.aiDirty && !settingsState.aiTest) applyAiSettingsToForm(cfg.ai_agent || {});
         renderCustomTools(cfg.custom_tools || {});
         await loadRulesUI();
         await loadTokenWatchUI();

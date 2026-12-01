@@ -617,6 +617,11 @@ async function loadHttpHistory({keepScroll = false} = {}) {
 }
 
 function refreshHistoryFilters() {
+    const active = historyFilters.filter(control => control.closest('#history-filter-drawer')
+        && (control.type === 'checkbox' ? control.checked : control.value.trim())).length;
+    const badge = $('#history-filter-count');
+    badge.hidden = active === 0;
+    badge.textContent = String(active);
     historyRequest++;
     clearTimeout(historyTimer);
     historyTimer = null;
@@ -652,7 +657,7 @@ $('#btn-history-newer').addEventListener('click', () => {
     if (historyPages.length === 1) historyDirty = false;
     loadHttpHistory();
 });
-const historyFilters = $$('#tab-requests .history-filters input, #tab-requests .history-filters select');
+const historyFilters = Array.from($$('#tab-requests .history-filters input, #tab-requests .history-filters select'));
 for (const control of historyFilters) {
     control.addEventListener(control.type === 'search' ? 'input' : 'change', refreshHistoryFilters);
 }
@@ -733,7 +738,10 @@ function renderRequestItem(log) {
       <button class="req-quick-copy" data-action="scan" aria-label="Scan this request" title="Scan this request">⚡</button>
       <button class="btn btn--ghost btn--xs history-row-menu" aria-label="Request actions" title="Request actions">⋯</button>
     `;
-    el.querySelector('.history-row-main').addEventListener('click', () => showRequestDetail(log.id));
+    el.querySelector('.history-row-main').addEventListener('click', () => {
+        showRequestDetail(log.id);
+        if (matchMedia('(max-width: 650px)').matches) $('#btn-close-detail').focus();
+    });
     const scan = el.querySelector('[data-action="scan"]');
     scan.addEventListener('click', async () => {
         try {
@@ -857,6 +865,9 @@ async function showRequestDetail(logId) {
     $('#history-inspector-fields').replaceChildren();
     $('#jwt-chip-host').replaceChildren();
     $('#history-detail-title').textContent = 'Exchange';
+    const detailUrl = $('#history-detail-url');
+    detailUrl.textContent = '';
+    detailUrl.removeAttribute('title');
     $('#history-detail-status').textContent = 'Loading exchange…';
     $('#history-note-form').hidden = true;
     setHistoryDetailView(historyDetailView);
@@ -875,7 +886,9 @@ async function showRequestDetail(logId) {
             else output.textContent = message || 'No response recorded.';
             output.scrollTop = output.scrollLeft = 0;
         }
-        $('#history-detail-title').textContent = `${log.method} · #${log.id}`;
+        const status = log.status_code ? ` · ${log.status_code}` : '';
+        $('#history-detail-title').textContent = `${log.method} · #${log.id}${status}`;
+        detailUrl.textContent = detailUrl.title = log.url || '';
         $('#history-detail-status').textContent = '';
         $('#history-note-form').hidden = false;
         renderHistoryInspector(log);
@@ -890,7 +903,11 @@ for (const tab of $$('.detail-tab[data-detail]')) {
     tab.addEventListener('click', () => setHistoryDetailView(tab.dataset.detail));
 }
 
-$('#btn-close-detail').addEventListener('click', closeHistoryDetail);
+$('#btn-close-detail').addEventListener('click', () => {
+    const row = dom.requestList.querySelector('.request-item--active .history-row-main');
+    closeHistoryDetail();
+    (row || $('#history-search'))?.focus();
+});
 $('#btn-history-wrap').addEventListener('click', (e) => {
     const wrap = e.currentTarget.getAttribute('aria-pressed') !== 'true';
     e.currentTarget.setAttribute('aria-pressed', String(wrap));
@@ -983,7 +1000,12 @@ document.addEventListener('keydown', (e) => {
     }
     if (meta && e.key.toLowerCase() === 'f') {
         const search = dom.historySearch;
-        if (search && state.sessionId) { e.preventDefault(); activateTab('requests'); search.focus(); }
+        if (search && state.sessionId) {
+            e.preventDefault();
+            activateTab('requests');
+            if (state.selectedLogId != null && !search.getClientRects().length) closeHistoryDetail();
+            search.focus();
+        }
         return;
     }
     if (typing || state.activeTab !== 'requests' || !$('#sitemap-panel').hidden) return;

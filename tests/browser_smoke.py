@@ -52,17 +52,27 @@ class Target(BaseHTTPRequestHandler):
                 data = {'object': 'list', 'data': [{'id': 'qa-local'}]}
             else:
                 request = json.loads(body)
-                if request['max_tokens'] < 1024 or request['model'] == 'qa-reasoning-only':
+                if request['model'] == 'qa-slow':
+                    time.sleep(2)
+                if request['model'] == 'qa-small-context' and request['max_tokens'] > 64:
+                    status = 400
+                    data = {'error': {'code': 'context_length_exceeded'}}
+                elif request['model'] == 'qa-small-context':
+                    data = {'choices': [{'message': {'content': 'OK'}, 'finish_reason': 'stop'}]}
+                elif request['max_tokens'] < 1024 or request['model'] == 'qa-reasoning-only':
                     data = {'choices': [{'message': {'content': None, 'reasoning_content': 'fixture reasoning'},
                                          'finish_reason': 'length'}]}
                 else:
                     data = {'choices': [{'message': {'content': 'OK'}, 'finish_reason': 'stop'}]}
             content = json.dumps(data).encode()
-            self.send_response(status)
-            self.send_header('Content-Type', 'application/json')
-            self.send_header('Content-Length', str(len(content)))
-            self.end_headers()
-            self.wfile.write(content)
+            try:
+                self.send_response(status)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(content)))
+                self.end_headers()
+                self.wfile.write(content)
+            except (BrokenPipeError, ConnectionResetError, ssl.SSLError):
+                pass
             return
         if self.path.startswith('/html'):
             content = b'<!doctype html><title>Audit target</title><h1>Local target</h1><input id="hidden-field" hidden disabled value="secret"><div id="invisible" style="display:none">Hidden</div><details id="closed"><summary>More</summary>Details</details>'
@@ -98,6 +108,90 @@ async def wait(page, expression, timeout=15):
             return
         await asyncio.sleep(.05)
     raise AssertionError('Timed out: ' + expression + '\n' + await page.locator('body').inner_text())
+
+
+async def open_tool(page, name):
+    tab = page.locator(f'.tab[data-tab="{name}"]')
+    if await tab.is_visible():
+        await tab.click()
+    else:
+        label = await tab.locator('.tab__label').text_content()
+        await page.get_by_role('button', name='Find workspace tool').click()
+        await page.get_by_role('option', name=label, exact=True).click()
+    assert await tab.get_attribute('aria-selected') == 'true'
+
+
+async def check_proxy_drop(page, *, response=False):
+    queue = 'response' if response else 'request'
+    drop_button = '#btn-drop-response' if response else '#btn-drop'
+    url = f'http://127.0.0.1:19443/echo?drop={queue}'
+    async with httpx.AsyncClient(proxy='http://127.0.0.1:8080', timeout=10) as client:
+        pending = asyncio.create_task(client.get(url))
+        queued = page.locator(f'#{queue}-intercept-queue .intercept-queue__item', has_text=url)
+        await queued.click()
+        await page.click(drop_button)
+        await queued.wait_for(state='detached')
+        try:
+            aborted = await pending
+        except httpx.RemoteProtocolError:
+            return
+        assert not aborted.is_success
+
+
+async def check_proxy_response_selection(page, output):
+    original_viewport = page.viewport_size
+    async with httpx.AsyncClient(proxy='http://127.0.0.1:8080', timeout=30) as client, asyncio.TaskGroup() as traffic:
+        url = 'http://127.0.0.1:19443/echo?pause=selected'
+        first = traffic.create_task(client.post(url, content='first\n\nmessage'))
+        rows = page.locator('#request-intercept-queue .intercept-queue__item', has_text=url)
+        first_id = await rows.first.get_attribute('data-flow-id')
+        marked = page.locator(f'#request-intercept-queue [data-flow-id="{first_id}"]')
+        action = page.get_by_role('button', name='Intercept response to this request')
+        editor = page.locator('#editor-raw')
+
+        for width in (320, 380, 1440):
+            await page.set_viewport_size({'width': width, 'height': 850})
+            await editor.click(button='right')
+            await page.screenshot(path=output / f'proxy-response-menu-{width}.png', animations='disabled')
+            bounds = await action.bounding_box()
+            assert bounds and bounds['x'] >= 0 and bounds['x'] + bounds['width'] <= width, (width, bounds)
+            await action.press('Escape')
+            assert await action.is_hidden()
+            assert await editor.evaluate('input => input === document.activeElement')
+        await page.set_viewport_size(original_viewport)
+
+        await editor.click(button='right')
+        assert await action.get_attribute('aria-pressed') == 'false'
+        await action.click()
+        await marked.get_by_text('Pause response').wait_for()
+        await page.reload()
+        await marked.get_by_text('Pause response').wait_for()
+
+        await marked.click(button='right')
+        assert await action.get_attribute('aria-pressed') == 'true'
+        await action.click()
+        await marked.get_by_text('Pause response').wait_for(state='hidden')
+        await marked.click(button='right')
+        await action.click()
+        await marked.get_by_text('Pause response').wait_for()
+
+        second = traffic.create_task(client.post(url, content='second message'))
+        other = rows.nth(1)
+        await other.click()
+        assert await other.get_by_text('Pause response').is_hidden()
+        await page.click('#btn-forward')
+        assert (await second).json()['body'] == 'second message'
+        assert await page.locator('#response-intercept-editor').is_hidden()
+
+        await marked.click()
+        await page.click('#btn-forward')
+        held = page.locator(f'#response-intercept-queue [data-flow-id="{first_id}"]')
+        await held.wait_for()
+        assert not first.done()
+        assert not await page.locator('#proxy-intercept-response').is_checked()
+        await page.click('#btn-forward-response')
+        assert (await first).json()['body'] == 'first\n\nmessage'
+        await held.wait_for(state='detached')
 
 
 async def check_history_workspace(page, target_page, api, output, ok):
@@ -139,6 +233,24 @@ async def check_history_workspace(page, target_page, api, output, ok):
     await page.mouse.move(0, 0)
     await page.screenshot(path=output / 'desktop-history-1440.png', animations='disabled', clip={'x': 0, 'y': 0, 'width': 1440, 'height': 720})
     await page.click('#btn-close-detail')
+    for width in (320, 380):
+        await page.set_viewport_size({'width': width, 'height': 850})
+        row = page.locator('.history-row-main').first
+        await row.click()
+        assert not await left_pane.is_visible()
+        await wait(page, 'document.querySelector("#history-detail-url").textContent.includes("/catalog")')
+        back = page.get_by_role('button', name='Back to History')
+        assert await back.evaluate('button => button === document.activeElement')
+        await page.screenshot(path=output / f'history-exchange-{width}.png', animations='disabled')
+        await back.press('Enter')
+        assert await left_pane.is_visible()
+        assert await row.evaluate('button => button === document.activeElement')
+        await row.click()
+        await page.keyboard.press('Control+f')
+        assert await left_pane.is_visible()
+        assert await page.locator('#history-search').evaluate('input => input === document.activeElement')
+    await page.set_viewport_size({'width': 1440, 'height': 900})
+    ok('History uses a full-width inspector with keyboard return on narrow screens')
     newer = page.locator('#btn-history-newer')
     older = page.locator('#btn-history-older')
     assert await newer.is_disabled() and not await older.is_disabled()
@@ -187,12 +299,17 @@ async def check_history_workspace(page, target_page, api, output, ok):
     await page.click('#btn-close-detail')
     await page.click('#btn-history-reset')
     await wait(page, 'document.querySelectorAll(".request-item").length === 200')
+    assert not await page.locator('#history-filter-drawer').evaluate('element => element.open')
+    await page.click('#history-filter-drawer summary')
     await page.check('#history-regex-toggle')
+    assert await page.inner_text('#history-filter-count') == '1'
     await page.fill('#history-search', 'q=239&')
     await wait(page, 'document.querySelectorAll(".request-item").length === 1')
     await page.fill('#history-search', '[')
     await wait(page, 'document.querySelector("#history-page-status").textContent.includes("regular expression")')
     await page.click('#btn-history-reset')
+    assert not await page.locator('#history-filter-count').is_visible()
+    await page.click('#history-filter-drawer summary')
     await page.click('#btn-sitemap')
     await page.locator('#sitemap-panel summary').first.click()
     endpoint = page.get_by_role('button', name='/catalog · 240', exact=True)
@@ -235,7 +352,7 @@ async def capture_views(page, output):
     for width, height in [(320, 850), (380, 850), (768, 1000), (1440, 1000)]:
         await page.set_viewport_size({'width': width, 'height': height})
         for name in ['proxy', 'repeater', 'intruder', 'tools', 'decoder', 'bookmarklets', 'requests', 'autoscanner', 'webhook', 'utilities', 'extensions', 'settings']:
-            await page.click(f'.tab[data-tab="{name}"]')
+            await open_tool(page, name)
             await page.evaluate("document.querySelector('.tab-content--active').scrollTop = 0")
             await page.screenshot(path=output / f'{name}-{width}.png', animations='disabled')
             bounds = await page.locator('.tab-content--active').bounding_box()
@@ -287,7 +404,7 @@ async def check_desktop_window(context, worker, output, ok):
 async def check_expanded_settings(page, output):
     for width in (320, 380, 1440):
         await page.set_viewport_size({'width': width, 'height': 850 if width < 400 else 1000})
-        await page.click('.tab[data-tab="settings"]')
+        await open_tool(page, 'settings')
         details = page.locator('#ai-settings-details')
         await details.evaluate('(element) => { element.open = true; }')
         await details.locator(':scope > summary').scroll_into_view_if_needed()
@@ -302,8 +419,21 @@ async def check_expanded_settings(page, output):
 
 
 async def check_ai_connection(page, output, ok):
-    await page.click('.tab[data-tab="settings"]')
-    await page.locator('#ai-settings-details').evaluate('(element) => { element.open = true; }')
+    for width in (320, 380, 1440):
+        await page.set_viewport_size({'width': width, 'height': 960})
+        if width == 1440:
+            await page.keyboard.press('Control+k')
+        else:
+            await page.get_by_role('button', name='Find workspace tool').click()
+        await page.fill('#tool-picker-search', 'AI conn')
+        assert await page.get_by_role('option', name='AI connection').is_visible()
+        assert not await page.locator('#tool-picker-empty').is_visible()
+        dialog = page.locator('#tool-picker')
+        bounds = await dialog.bounding_box()
+        assert bounds and bounds['x'] >= 0 and bounds['x'] + bounds['width'] <= width
+        await page.screenshot(path=output / f'tool-picker-{width}.png', animations='disabled')
+        await page.press('#tool-picker-search', 'Enter')
+        assert await page.locator('#ai-settings-details').evaluate('element => element.open')
     await page.select_option('#ai-provider', 'openai_compatible')
     await page.fill('#ai-endpoint', 'https://127.0.0.1:19444/model-api/v1')
     await page.select_option('#ai-auth-mode', 'header')
@@ -326,6 +456,18 @@ async def check_ai_connection(page, output, ok):
     await wait(page, 'document.querySelector("#ai-model").value === "qa-local"')
     await page.click('#btn-ai-test')
     await wait(page, 'document.querySelector("#ai-status").textContent.includes("Connected (openai_compatible/qa-local)")')
+    await page.fill('#ai-model', 'qa-small-context')
+    await page.click('#btn-ai-test')
+    await wait(page, 'document.querySelector("#ai-test-meta").textContent.includes("64 output tokens")')
+    await page.fill('#ai-model', 'qa-slow')
+    await page.click('#btn-ai-test')
+    await wait(page, 'document.querySelector("#ai-status").textContent.includes("Waiting for the model")')
+    await page.click('#btn-ai-cancel')
+    assert 'cancelled' in await page.inner_text('#ai-status')
+    await page.click('.tab[data-tab="proxy"]')
+    await page.click('.tab[data-tab="settings"]')
+    assert await page.input_value('#ai-model') == 'qa-slow'
+    assert await page.inner_text('#ai-draft') == 'Unsaved changes'
     await page.fill('#ai-model', 'qa-reasoning-only')
     await page.click('#btn-ai-test')
     await wait(page, 'document.querySelector("#ai-status").textContent.includes("output token limit")')
@@ -340,7 +482,7 @@ async def check_ai_connection(page, output, ok):
     await page.fill('#ai-model', 'qa-local')
     await page.click('#btn-ai-save')
     await wait(page, 'document.querySelector("#ai-api-key").placeholder === "Saved credential"')
-    ok('AI over pinned HTTPS lists models, retries token-limited replies and reports missing final text')
+    ok('Tool finder works at all widths and AI diagnostics handle context, cancellation and unsaved settings')
 
 
 async def check_workspace_drafts(context, page, output, ok):
@@ -491,7 +633,8 @@ async def check_webhook_inbox(page, output, ok):
     assert bounds['x'] >= 0 and bounds['x'] + bounds['width'] <= 321, bounds
     await tab.click()
     assert await page.get_by_role('tabpanel', name='Webhook', exact=True).is_visible()
-    await page.click('.tab[data-tab="utilities"]')
+    await open_tool(page, 'utilities')
+    assert await tab.is_visible()
     await page.get_by_role('button', name='Open Webhook.site inbox').click()
     assert await tab.get_attribute('aria-selected') == 'true'
     await page.set_viewport_size({'width': 1440, 'height': 950})
@@ -666,13 +809,27 @@ async def run(chrome, output, inspection_only=False):
             ok('In-flight Repeater response cannot overwrite another tab')
             # Exercise request/response interception and edited bodies via the real proxy loop.
             await page.click('.tab[data-tab="proxy"]')
+            assert await page.locator('.proxy-empty__off').is_visible()
+            await page.click('#btn-proxy-history')
+            assert await page.locator('#tool-requests').get_attribute('aria-selected') == 'true'
+            await page.click('.tab[data-tab="proxy"]')
             await page.locator('label:has(> #proxy-intercept)').click()
+            assert await page.locator('.proxy-empty__waiting').is_visible()
             await asyncio.sleep(.15)
             navigation = asyncio.create_task(target_page.goto('http://127.0.0.1:19443/echo?intercept=1', timeout=15000))
             await page.wait_for_selector('#intercept-editor', state='visible')
+            assert await page.locator('.proxy-empty').is_hidden()
+            original_viewport = page.viewport_size
+            for width in (320, 380, 1440):
+                await page.set_viewport_size({'width': width, 'height': 850})
+                await page.screenshot(path=output / f'proxy-intercept-{width}.png', animations='disabled')
+            await page.set_viewport_size(original_viewport)
             await page.evaluate('document.querySelector("#editor-raw").value += ""')
             await page.click('#btn-forward')
             await navigation
+            await check_proxy_response_selection(page, output)
+            ok('Proxy context menu holds only the selected response, retains its mark across reload and supports undo')
+            await check_proxy_drop(page)
             await page.locator('label:has(> #proxy-intercept)').click()
             await page.locator('label:has(> #proxy-intercept-response)').click()
             await asyncio.sleep(.15)
@@ -685,8 +842,9 @@ async def run(chrome, output, inspection_only=False):
                 raise
             await page.click('#btn-forward-response')
             await navigation
+            await check_proxy_drop(page, response=True)
             await page.locator('label:has(> #proxy-intercept-response)').click()
-            ok('Proxy forwards request and response interceptions')
+            ok('Proxy forwards and drops intercepted requests and responses and updates the empty state')
             # Intruder modes, including independent sets.
             for mode, payloads, expected in [('sniper','a\nb',4),('battering_ram','a\nb',2),('pitchfork','a\nb\n\nx\ny',2),('cluster_bomb','a\nb\n\nx\ny',4)]:
                 await page.evaluate('sendToIntruder({method:"GET",url:"http://127.0.0.1:19443/echo?a=x&b=y",request_headers:{}})')

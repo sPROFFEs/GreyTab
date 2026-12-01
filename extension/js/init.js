@@ -33,9 +33,10 @@ async function init() {
         });
     }
 
-    // Global right-click: Send selected text to Decoder (works on any element)
+    let closeSelectionMenu;
     document.addEventListener('contextmenu', (e) => {
-        // Get selected text from either window selection or textarea selection
+        if (e.defaultPrevented || e.target.closest('.ctx-menu, .request-item')) return;
+        const request = requestForInterceptMenu(e.target);
         let sel = '';
         const active = document.activeElement;
         if (active && (active.tagName === 'TEXTAREA' || active.tagName === 'INPUT') && active.selectionStart !== active.selectionEnd) {
@@ -43,19 +44,17 @@ async function init() {
         } else {
             sel = window.getSelection()?.toString() || '';
         }
-        if (!sel.trim()) return; // No selection, let default context menu show
-
-        // Don't intercept if we're inside the existing request-list ctx-menu flow
-        if (e.target.closest('.ctx-menu') || e.target.closest('.request-item')) return;
+        if (request && e.target !== dom.editorRaw) sel = '';
+        const hasSelection = Boolean(sel.trim());
+        if (!hasSelection && !request) return;
 
         e.preventDefault();
-        // Remove any lingering selection menus
-        document.querySelectorAll('.ctx-menu--selection').forEach(m => m.remove());
+        closeSelectionMenu?.();
 
         const menu = document.createElement('div');
         menu.className = 'ctx-menu ctx-menu--selection';
         menu.style.cssText = `position:fixed; left:${e.clientX}px; top:${e.clientY}px; z-index:9999;`;
-        menu.innerHTML = `
+        if (hasSelection) menu.innerHTML = `
             <div class="ctx-menu__label">Selected Text (${sel.length} chars)</div>
             <div class="ctx-menu__item" data-action="decode-sel">
                 <svg viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>
@@ -74,15 +73,41 @@ async function init() {
                 Quick URL Decode
             </div>
         `;
+        const scope = new AbortController();
+        const close = () => {
+            scope.abort();
+            menu.remove();
+            if (closeSelectionMenu === close) closeSelectionMenu = undefined;
+        };
+        closeSelectionMenu = close;
+        const restoreFocus = () => {
+            if (e.target === dom.editorRaw) dom.editorRaw.focus({preventScroll: true});
+            else dom.requestInterceptQueue.querySelector(`[data-flow-id="${CSS.escape(request.id)}"]`)?.focus({preventScroll: true});
+        };
+        let interceptAction;
+        if (request) {
+            interceptAction = document.createElement('button');
+            interceptAction.type = 'button';
+            interceptAction.className = 'ctx-menu__item intercept-response-action';
+            interceptAction.setAttribute('aria-pressed', String(Boolean(request.response_intercept?.enabled)));
+            interceptAction.textContent = 'Intercept response to this request';
+            interceptAction.addEventListener('click', () => {
+                close();
+                restoreFocus();
+                toggleResponseIntercept(request);
+            });
+            menu.prepend(interceptAction);
+        }
         document.body.appendChild(menu);
 
         // Clamp menu position to viewport
-        const rect = menu.getBoundingClientRect();
-        if (rect.right > window.innerWidth) menu.style.left = (window.innerWidth - rect.width - 4) + 'px';
-        if (rect.bottom > window.innerHeight) menu.style.top = (window.innerHeight - rect.height - 4) + 'px';
+        menu.style.left = Math.max(4, Math.min(e.clientX, window.innerWidth - menu.offsetWidth - 4)) + 'px';
+        menu.style.top = Math.max(4, Math.min(e.clientY, window.innerHeight - menu.offsetHeight - 4)) + 'px';
+        interceptAction?.focus({preventScroll: true});
 
         menu.addEventListener('click', (ev) => {
             const action = ev.target.closest('[data-action]')?.dataset.action;
+            if (!action) return;
             if (action === 'decode-sel') sendToDecoder(sel);
             else if (action === 'copy-sel') navigator.clipboard.writeText(sel).catch(() => { });
             else if (action === 'b64-sel') {
@@ -91,10 +116,17 @@ async function init() {
             else if (action === 'url-sel') {
                 try { sendToDecoder(sel); $('#decoder-operation').value = 'url'; $('#btn-dir-decode').click(); } catch { }
             }
-            menu.remove();
+            close();
         });
-        const dismiss = (ev) => { if (!menu.contains(ev.target)) { menu.remove(); document.removeEventListener('mousedown', dismiss); } };
-        setTimeout(() => document.addEventListener('mousedown', dismiss), 10);
+        document.addEventListener('pointerdown', (ev) => {
+            if (!menu.contains(ev.target)) close();
+        }, {signal: scope.signal});
+        document.addEventListener('keydown', (ev) => {
+            if (ev.key !== 'Escape') return;
+            close();
+            if (request) restoreFocus();
+        }, {signal: scope.signal});
+        window.addEventListener('resize', close, {signal: scope.signal});
     });
 
     // Findings Panel Toggle (Centered Popup)

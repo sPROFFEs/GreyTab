@@ -1,4 +1,5 @@
 from contextlib import contextmanager
+import asyncio
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import ipaddress
@@ -67,6 +68,79 @@ async def test_openai_connection_reports_reachable_model_without_final_text(mess
         assert diagnostic in status["message"] and "private" not in str(status)
     finally:
         await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error,budget,field", [
+    ({"code": "context_length_exceeded", "message": "private provider message"}, 64, "max_tokens"),
+    ({"message": "request exceeds the available context size"}, 64, "max_tokens"),
+    ({"param": "max_tokens", "code": "unsupported_parameter"}, 256, "max_completion_tokens"),
+])
+async def test_openai_probe_adapts_when_server_rejects_context_or_token_parameter(error, budget, field):
+    sent = []
+
+    def reply(request):
+        sent.append(json.loads(request.content))
+        if len(sent) == 1:
+            return httpx.Response(400, json={"error": error})
+        return httpx.Response(200, json={"choices": [{"message": {"content": "OK"}}]})
+
+    client = AIAgentClient(httpx.MockTransport(reply))
+    try:
+        config = normalize_ai_agent_config({"provider": "openai_compatible", "model": "qa"})
+        result = await client.test_connection(config)
+        assert result["ok"] and result["attempts"] == 2
+        assert sent[0]["max_tokens"] == 256 and sent[1][field] == budget
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_openai_probe_reads_event_stream_without_exposing_reasoning():
+    stream = (
+        b': heartbeat\r\n\r\n'
+        b'data: {"choices":[{"index":0,"delta":{"reasoning":"private"},"finish_reason":null}]}\r\n\r\n'
+        b'data: {"choices":[{"index":0,"delta":{"content":"O"},"finish_reason":null}]}\r\n\r\n'
+        b'data: {"choices":[{"index":0,"delta":{"content":"K"},"finish_reason":"stop"}]}\r\n\r\n'
+        b'data: [DONE]\r\n\r\n'
+    )
+
+    class Pieces(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for start in range(0, len(stream), 19):
+                yield stream[start:start + 19]
+
+    client = AIAgentClient(httpx.MockTransport(lambda _: httpx.Response(
+        200, headers={"Content-Type": "text/event-stream; charset=utf-8"}, stream=Pieces())))
+    try:
+        result = await client.test_connection(normalize_ai_agent_config({"provider": "openai_compatible", "model": "qa"}))
+        assert result["ok"] and result["streamed"] and result["attempts"] == 1
+        assert "private" not in str(result)
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_connection_job_start_is_nonblocking_and_cancellation_releases_task(app_client, monkeypatch):
+    client, gapi = app_client
+    started, cancelled = asyncio.Event(), asyncio.Event()
+
+    async def probe(_config, *, progress):
+        progress("generating")
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.set()
+
+    monkeypatch.setattr(gapi.ai_agent, "test_connection", probe)
+    reply = await client.post("/api/ai/test-jobs", json={"config": {"model": "qa"}})
+    assert reply.status_code == 202
+    await asyncio.wait_for(started.wait(), 1)
+    path = f'/api/ai/test-jobs/{reply.json()["id"]}'
+    assert (await client.get(path)).json() == {"state": "running", "phase": "generating"}
+    assert (await client.delete(path)).json() == {"state": "cancelled"}
+    await asyncio.wait_for(cancelled.wait(), 1)
 
 
 def make_certificate(name, issuer=None, ca=False):

@@ -6,6 +6,8 @@ GreyTab and Chromium open in separate windows. **Browser** focuses the Chromium 
 
 At desktop widths, the navigation rail groups tools by task. Use Up/Down to move between tools, Home/End to go to either end, and Enter or Space to open the focused tool. At narrower widths, use Left/Right. Both views use the same on-disk sessions and captured traffic. Each view remembers its selected tool and drafts. On first use the desktop view starts with the existing panel drafts.
 
+Use **Tools** or **Ctrl+K** to switch tools or jump directly to **AI connection**. At 620 pixels or less, Proxy, History, Repeater and Webhook stay in the tab strip alongside the active tool.
+
 Create a session with a name and optional comma-separated domain scope. Domains match the host and its subdomains; they are domain names, not URL keywords. Resume previous sessions from the landing screen. Switching sessions resets the active scope; stop an active scan before switching.
 
 ## Proxy and History
@@ -14,7 +16,11 @@ Browse the target through the launched Chromium. HTTP, HTTPS and WebSocket traff
 
 Enable request and/or response interception in Proxy. Select a queued message, edit its raw text and Forward or Drop it. Turning a toggle off releases its pending messages. Queues can be recovered after reopening the panel. Detached scanner windows observe interception and do not forward the main panel's messages.
 
+To pause a single response, right-click the paused request in the queue or raw editor and choose **Intercept response to this request**. The queue marks it **Pause response**. Choose the same action again to clear the mark. Forward the request and its response will open in the response editor. The global **Intercept responses** setting keeps its current value.
+
 History searches recorded URLs and notes across the active session. Use host, method, status, content type and annotation filters together, then move between pages with Newer and Older. Each page contains at most 200 requests. Regex on page applies a case-insensitive pattern to URLs on the current page and reports invalid or slow patterns. Pause stops the visible list from advancing while the proxy continues to record. Refresh returns to the latest results.
+
+**Filters** shows the secondary controls and the number of active filters. At 650 pixels or less, the selected exchange takes the full panel width. Use **Back to History** to return to the same row.
 
 Select a row to read the request and response. Copy message copies the captured text for the current view, and Wrap controls line wrapping. Inspect shows connection details, decoded query and form fields, and captured headers. Save notes and highlights directly in the inspector. At desktop widths, drag the divider or focus it and press Left/Right to resize the panes. Double-click the divider to restore the default widths. Use the row menu or right-click for actions and code exports. Site Map groups recent traffic by host and path and opens the matching history when you select a path.
 
@@ -101,6 +107,8 @@ AI is optional and disabled by default. Configure it in **Settings → AI Agent 
 Choose **Ollama** for its native API or **OpenAI-compatible** for services such as LM Studio or vLLM. Enter the base URL, a base with a reverse-proxy prefix, or the full model API endpoint. **List models** uses the configured endpoint and authentication. Pick a model or enter its ID manually. **Test Connection** sends a short prompt to the selected model. OpenAI, Anthropic, Gemini and the custom JSON adapter remain available.
 
 For OpenAI-compatible endpoints, the connection test checks for a final text reply. When the model reaches the token limit or replies with reasoning alone, GreyTab retries once with a larger budget. A reachable endpoint can still show a warning for an empty, filtered or tool-only reply. If the warning persists, try another chat model or check the model server's output limits and chat template.
+
+The connection test runs in the background. Use **Cancel test** to stop it. The result shows the model, duration and connection or response error. Open **Advanced settings** to adjust the timeout and test output limit. If the server reports a context-window error during the test, GreyTab tries one smaller output reservation. OpenAI-compatible test endpoints can return Chat Completions JSON or chat events.
 
 **Authentication** supports the provider default, none, Bearer, HTTP Basic, a custom header such as `X-API-Key`, and Cloudflare Access service tokens. Basic takes a username and password. Cloudflare Access takes the service token client ID and secret. Credentials go in the corresponding fields and are withheld from settings responses. GreyTab stores them in its private local configuration file. Credentials sent outside loopback require HTTPS. Changing the provider, origin or authentication identity requires re-entering a saved secret.
 

@@ -26,10 +26,12 @@
       <div class="header__connection">
         <span id="ws-indicator" class="status-dot status-dot--disconnected" title="Backend: Disconnected"></span>
         <span class="header__connection-label" id="ws-label">Backend disconnected</span>
+        <span class="header__connection-short" aria-hidden="true">API</span>
       </div>
       <div class="header__connection">
         <span id="proxy-indicator" class="status-dot status-dot--disconnected" title="Proxy: Stopped"></span>
         <span class="header__connection-label" id="proxy-label">Proxy stopped</span>
+        <span class="header__connection-short" aria-hidden="true">Proxy</span>
       </div>
       <span id="mem-usage" class="header-mem" title="Backend RAM usage">RAM: --</span>
       <button class="btn-icon" id="btn-external" title="Open workspace" aria-label="Open workspace">
@@ -113,6 +115,10 @@
         <span class="stat" id="stat-findings" title="Findings">FIND: 0</span>
       </div>
       <div class="session-bar__actions">
+        <button class="btn btn--ghost btn--xs" id="btn-find-tool" aria-label="Find workspace tool" aria-haspopup="dialog" title="Find tool (Ctrl+K)">
+          <svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="2" fill="none" aria-hidden="true"><circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/></svg>
+          <span>Tools</span>
+        </button>
         <button class="btn btn--ghost btn--xs" id="btn-save-project" title="Save Project">
           <svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="2" fill="none">
             <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"></path>
@@ -223,48 +229,63 @@
         <span class="tab__label">Settings</span>
       </button>
     </nav>
+    <main class="workspace-stage">
+    <header class="workspace-titlebar">
+      <h1 id="workspace-tool-title">Proxy</h1>
+    </header>
 
     <!-- ══════════════════════════════════════════ -->
     <!-- PROXY TAB                                 -->
     <!-- ══════════════════════════════════════════ -->
     <div class="tab-content tab-content--active" id="tab-proxy">
-      <!-- Intercept Toggle Bar -->
-      <div class="intercept-bar" id="intercept-bar">
-        <div class="intercept-bar__left">
-          <span class="intercept-bar__dot" id="intercept-dot"></span>
-          <span class="intercept-bar__text" id="intercept-text">Intercept OFF</span>
+      <div class="proxy-controls">
+        <!-- Intercept Toggle Bar -->
+        <div class="intercept-bar" id="intercept-bar">
+          <div class="intercept-bar__left">
+            <span class="intercept-bar__dot" id="intercept-dot"></span>
+            <span class="intercept-bar__text" id="intercept-text">Intercept OFF</span>
+          </div>
+          <label class="intercept-switch">
+            <input type="checkbox" id="proxy-intercept" aria-label="Intercept requests" />
+            <span class="intercept-switch__track"></span>
+          </label>
         </div>
-        <label class="intercept-switch">
-          <input type="checkbox" id="proxy-intercept" />
-          <span class="intercept-switch__track"></span>
-        </label>
+
+        <div class="section proxy-control-section">
+          <div class="proxy-info-grid">
+            <div class="proxy-info-card">
+              <span class="proxy-info-card__label">Status</span>
+              <span class="proxy-info-card__value" id="proxy-status">Disconnected</span>
+            </div>
+            <div class="proxy-info-card">
+              <span class="proxy-info-card__label">Port</span>
+              <span class="proxy-info-card__value" id="proxy-port">8080</span>
+            </div>
+            <div class="proxy-info-card">
+              <label class="proxy-info-card__label" for="proxy-logging">Log traffic</label>
+              <label class="toggle toggle--sm">
+                <input type="checkbox" id="proxy-logging" checked />
+                <span class="toggle__slider"></span>
+              </label>
+            </div>
+            <div class="proxy-info-card">
+              <label class="proxy-info-card__label" for="proxy-intercept-response">Intercept responses</label>
+              <label class="toggle toggle--sm">
+                <input type="checkbox" id="proxy-intercept-response" />
+                <span class="toggle__slider"></span>
+              </label>
+            </div>
+          </div>
+        </div>
       </div>
 
-      <div class="section proxy-control-section">
-        <div class="proxy-info-grid">
-          <div class="proxy-info-card">
-            <span class="proxy-info-card__label">Status</span>
-            <span class="proxy-info-card__value" id="proxy-status">Disconnected</span>
-          </div>
-          <div class="proxy-info-card">
-            <span class="proxy-info-card__label">Port</span>
-            <span class="proxy-info-card__value" id="proxy-port">8080</span>
-          </div>
-          <div class="proxy-info-card">
-            <span class="proxy-info-card__label">Logging</span>
-            <label class="toggle toggle--sm">
-              <input type="checkbox" id="proxy-logging" checked />
-              <span class="toggle__slider"></span>
-            </label>
-          </div>
-          <div class="proxy-info-card">
-            <span class="proxy-info-card__label">Intercept Resp.</span>
-            <label class="toggle toggle--sm">
-              <input type="checkbox" id="proxy-intercept-response" />
-              <span class="toggle__slider"></span>
-            </label>
-          </div>
+      <div class="proxy-empty">
+        <div>
+          <h2>No messages paused</h2>
+          <p class="proxy-empty__off">Enable interception to review messages before forwarding them.</p>
+          <p class="proxy-empty__waiting">Waiting for the next matching message.</p>
         </div>
+        <button class="btn btn--ghost btn--sm" id="btn-proxy-history">Open History</button>
       </div>
 
       <!-- Interception Editor — Raw View -->
@@ -297,6 +318,7 @@
             Drop
           </button>
         </div>
+        <p id="request-intercept-feedback" class="intercept-feedback" role="status"></p>
       </div>
 
 
@@ -337,8 +359,7 @@
     <!-- REPEATER TAB                              -->
     <!-- ══════════════════════════════════════════ -->
     <div class="tab-content" id="tab-repeater">
-      <div class="repeater-destination"><label for="repeater-target">Destination</label><input id="repeater-target" class="input input--sm" type="url" placeholder="https://example.com (preserved from captured request)"></div>
-        <div class="repeater-workspace">
+      <div class="repeater-workspace">
         <div class="repeater-tabbar" id="repeater-tabbar"></div>
         <div class="repeater-tab-actions">
           <button class="btn btn--ghost btn--xs" id="btn-repeater-new-tab">+ Tab</button>
@@ -346,25 +367,31 @@
           <button class="btn btn--ghost btn--xs" id="btn-repeater-close-tab">Close</button>
         </div>
       </div>
+      <div class="repeater-destination">
+        <label for="repeater-target">Destination</label>
+        <input id="repeater-target" class="input input--sm" type="url" placeholder="https://example.com">
+        <div class="repeater-controls">
+          <label class="repeater-redirect" for="repeater-follow-redirect" title="Follow HTTP redirects (3xx)">
+            <span class="toggle toggle--sm">
+              <input type="checkbox" id="repeater-follow-redirect" />
+              <span class="toggle__slider"></span>
+            </span>
+            <span class="toggle-label" id="repeater-redirect-label">Follow redirects</span>
+          </label>
+          <button class="btn btn--primary btn--sm" id="btn-repeater-send">Send</button>
+        </div>
+      </div>
       <div class="repeater-grid">
         <!-- Request Editor — Raw -->
         <div class="repeater-column">
           <div class="section__header">
             <h3>Request</h3>
-            <div class="repeater-controls">
-              <label class="toggle toggle--sm" title="Follow HTTP redirects (3xx)">
-                <input type="checkbox" id="repeater-follow-redirect" />
-                <span class="toggle__slider"></span>
-              </label>
-              <span class="toggle-label" id="repeater-redirect-label">Follow Redirects</span>
-              <button class="btn btn--primary btn--sm" id="btn-repeater-send">Send</button>
-            </div>
           </div>
           <div class="syntax-editor" id="repeater-syntax-editor">
             <pre class="syntax-editor__highlight" id="repeater-req-highlight" aria-hidden="true"></pre>
             <textarea id="repeater-raw-request" class="syntax-editor__textarea"
               placeholder="GET / HTTP/1.1&#10;Host: example.com&#10;User-Agent: GreyTab/1.0&#10;&#10;"
-              spellcheck="false"></textarea>
+              spellcheck="false" aria-label="Raw HTTP request"></textarea>
           </div>
         </div>
 
@@ -375,8 +402,10 @@
         <div class="repeater-column">
           <div class="section__header">
             <h3>Response</h3>
-            <span class="status-badge" id="repeater-status">---</span>
-            <span class="time-badge" id="repeater-time">0ms</span>
+            <div class="repeater-response-meta">
+              <span class="status-badge" id="repeater-status">---</span>
+              <span class="time-badge" id="repeater-time">0ms</span>
+            </div>
           </div>
           <div class="editor-tabs">
             <button class="detail-tab detail-tab--active" data-repeater-res="raw">Raw</button>
@@ -703,20 +732,8 @@
       <div class="decoder-layout">
         <!-- Input / Output -->
         <div class="decoder-io">
-          <div class="decoder-panel">
-            <div class="section__header">
-              <h3>Input</h3>
-              <div style="display:flex; gap:0.3rem;">
-                <button class="btn btn--ghost btn--xs" id="btn-decoder-paste">Paste</button>
-                <button class="btn btn--ghost btn--xs" id="btn-decoder-clear">Clear</button>
-              </div>
-            </div>
-            <textarea id="decoder-input" class="input input--textarea input--code decoder-textarea"
-              placeholder="Paste or type text to encode/decode..." spellcheck="false"></textarea>
-          </div>
-
           <div class="decoder-controls">
-            <select id="decoder-operation" class="input input--sm">
+            <select id="decoder-operation" class="input input--sm" aria-label="Operation">
               <optgroup label="Encoding">
                 <option value="base64">Base64</option>
                 <option value="base64url">Base64URL</option>
@@ -754,6 +771,18 @@
 
           <div class="decoder-panel">
             <div class="section__header">
+              <h3>Input</h3>
+              <div style="display:flex; gap:0.3rem;">
+                <button class="btn btn--ghost btn--xs" id="btn-decoder-paste">Paste</button>
+                <button class="btn btn--ghost btn--xs" id="btn-decoder-clear">Clear</button>
+              </div>
+            </div>
+            <textarea id="decoder-input" class="input input--textarea input--code decoder-textarea"
+              placeholder="Paste or type text to encode/decode..." spellcheck="false" aria-label="Decoder input"></textarea>
+          </div>
+
+          <div class="decoder-panel">
+            <div class="section__header">
               <h3>Output</h3>
               <div style="display:flex; gap:0.3rem;">
                 <button class="btn btn--ghost btn--xs" id="btn-decoder-copy">Copy</button>
@@ -761,7 +790,7 @@
               </div>
             </div>
             <textarea id="decoder-output" class="input input--textarea input--code decoder-textarea" readonly
-              placeholder="Result will appear here..."></textarea>
+              placeholder="Result will appear here..." aria-label="Decoder output"></textarea>
           </div>
         </div>
 
@@ -860,7 +889,7 @@
         <!-- List Pane -->
         <div class="history-list-pane">
           <div class="section__header" style="padding: 0.5rem 0.75rem;">
-            <h3>History <span class="badge badge--findings" id="findings-badge" title="Passive findings"
+            <h3>Requests <span class="badge badge--findings" id="findings-badge" title="Passive findings"
                 style="display:none; cursor:pointer;">0</span>
               <label class="toggle-inline" title="Enable/disable passive scanning">
                 <input type="checkbox" id="passive-scan-enabled" checked />
@@ -871,28 +900,33 @@
             <div class="history-filters">
               <input type="search" id="history-search" class="input input--sm" maxlength="500"
                 aria-label="Search URLs and notes" placeholder="Search URLs and notes" />
-              <input type="search" id="history-filter-host" class="input input--sm"
-                aria-label="Filter by host" placeholder="Host" />
-              <select id="history-filter-method" class="input input--sm" aria-label="Filter by method">
-                <option value="">Method</option>
-                <option>GET</option><option>POST</option><option>PUT</option><option>PATCH</option>
-                <option>DELETE</option><option>HEAD</option><option>OPTIONS</option>
-              </select>
-              <select id="history-filter-status" class="input input--sm" aria-label="Filter by status">
-                <option value="">Status</option>
-                <option value="2xx">2xx</option><option value="3xx">3xx</option>
-                <option value="4xx">4xx</option><option value="5xx">5xx</option>
-              </select>
-              <select id="history-filter-mime" class="input input--sm" aria-label="Filter by content type">
-                <option value="">Content type</option><option value="html">HTML</option>
-                <option value="json">JSON</option><option value="xml">XML</option>
-                <option value="javascript">JavaScript</option><option value="css">CSS</option>
-                <option value="image/">Images</option>
-              </select>
-              <label class="history-check"><input type="checkbox" id="history-filter-annotated"> Annotated</label>
-              <label class="history-check" title="Apply a regular expression to URLs on this page">
-                <input type="checkbox" id="history-regex-toggle"> Regex on page
-              </label>
+              <details class="history-filter-drawer" id="history-filter-drawer">
+                <summary class="btn btn--ghost btn--sm">Filters <span id="history-filter-count" hidden></span></summary>
+                <div class="history-filter-fields">
+                  <input type="search" id="history-filter-host" class="input input--sm"
+                    aria-label="Filter by host" placeholder="Host" />
+                  <select id="history-filter-method" class="input input--sm" aria-label="Filter by method">
+                    <option value="">Method</option>
+                    <option>GET</option><option>POST</option><option>PUT</option><option>PATCH</option>
+                    <option>DELETE</option><option>HEAD</option><option>OPTIONS</option>
+                  </select>
+                  <select id="history-filter-status" class="input input--sm" aria-label="Filter by status">
+                    <option value="">Status</option>
+                    <option value="2xx">2xx</option><option value="3xx">3xx</option>
+                    <option value="4xx">4xx</option><option value="5xx">5xx</option>
+                  </select>
+                  <select id="history-filter-mime" class="input input--sm" aria-label="Filter by content type">
+                    <option value="">Content type</option><option value="html">HTML</option>
+                    <option value="json">JSON</option><option value="xml">XML</option>
+                    <option value="javascript">JavaScript</option><option value="css">CSS</option>
+                    <option value="image/">Images</option>
+                  </select>
+                  <label class="history-check"><input type="checkbox" id="history-filter-annotated"> Annotated</label>
+                  <label class="history-check" title="Apply a regular expression to URLs on this page">
+                    <input type="checkbox" id="history-regex-toggle"> Regex on page
+                  </label>
+                </div>
+              </details>
             </div>
             <div class="history-actions">
               <button class="btn btn--ghost btn--sm" id="btn-history-reset">Reset filters</button>
@@ -953,10 +987,13 @@
 
         <!-- Detail Pane -->
         <div class="history-detail-pane" id="request-detail" style="display:none;">
-          <div class="section__header" style="padding: 0.5rem 1rem;">
-            <h3 id="history-detail-title">Exchange</h3>
+          <div class="section__header history-detail-header">
+            <div class="history-detail-heading">
+              <h3 id="history-detail-title">Exchange</h3>
+              <p id="history-detail-url"></p>
+            </div>
             <div class="detail-actions">
-              <button class="btn btn--ghost btn--sm" id="btn-close-detail">Close</button>
+              <button class="btn btn--ghost btn--sm" id="btn-close-detail"><span class="history-back-label">Back to History</span><span class="history-close-label">Close</span></button>
             </div>
           </div>
 
@@ -1392,66 +1429,57 @@
             <h3>AI Agent Integration</h3>
             <span class="collapsible-section__arrow">&#9660;</span>
           </summary>
-          <div class="settings-group settings-group--boxed" style="margin-top: 0.5rem;">
-            <div class="form-row">
-              <div class="form-group">
-                <label class="scanner-check" title="Enable external AI model integration">
-                  <input type="checkbox" id="ai-enabled" />
-                  Enable AI Agent
-                </label>
-              </div>
-              <div class="form-group">
-                <label class="scanner-check" title="Use AI to validate scanner findings and reduce false positives">
-                  <input type="checkbox" id="ai-verify-findings" checked />
-                  Verify AutoScan Findings
-                </label>
-              </div>
+          <div class="ai-workspace" id="ai-connection-form">
+            <div class="ai-workspace__heading">
+              <label class="scanner-check"><input type="checkbox" id="ai-enabled" /> Enable AI Agent</label>
+              <button class="btn btn--ghost btn--sm" id="btn-ai-help">Setup help</button>
             </div>
-
-            <div class="form-row">
-              <div class="form-group">
-                <label class="form-label">Provider</label>
-                <select id="ai-provider" class="input input--sm">
+            <div class="ai-workspace__grid">
+              <section class="ai-workspace__card" aria-labelledby="ai-endpoint-heading">
+                <h4 id="ai-endpoint-heading">Model endpoint</h4>
+                <div class="form-group">
+                  <label class="form-label" for="ai-provider">Provider</label>
+                  <select id="ai-provider" class="input input--sm">
                   <option value="ollama">Ollama (Local/LAN)</option>
                   <option value="openai_compatible">OpenAI-compatible (Local/LAN)</option>
                   <option value="openai">OpenAI (GPT)</option>
                   <option value="anthropic">Anthropic (Claude)</option>
                   <option value="gemini">Google Gemini</option>
                   <option value="custom">Custom Endpoint</option>
-                </select>
-              </div>
-              <div class="form-group">
-                <label class="form-label">Model</label>
-                <input type="text" id="ai-model" class="input input--sm" list="ai-models" />
-                <datalist id="ai-models"></datalist>
-              </div>
-            </div>
-
-            <div class="form-row">
-              <div class="form-group">
-                <label class="form-label">Endpoint (optional)</label>
-                <input type="text" id="ai-endpoint" class="input input--sm"
-                  placeholder="http://127.0.0.1:11434/api/generate" />
-              </div>
-              <div class="form-group">
-                <label class="form-label" for="ai-auth-mode">Authentication</label>
-                <select id="ai-auth-mode" class="input input--sm">
+                  </select>
+                </div>
+                <div class="form-group">
+                  <label class="form-label" for="ai-endpoint">Endpoint URL</label>
+                  <input type="text" id="ai-endpoint" class="input input--sm" maxlength="2048" spellcheck="false" />
+                  <p class="settings-hint" id="ai-provider-hint"></p>
+                </div>
+                <div class="form-group">
+                  <label class="form-label" for="ai-model">Model</label>
+                  <div class="ai-model-row">
+                    <input type="text" id="ai-model" class="input input--sm" maxlength="256" list="ai-models" />
+                    <datalist id="ai-models"></datalist>
+                    <button type="button" class="btn btn--ghost btn--sm" id="btn-ai-models">List models</button>
+                  </div>
+                </div>
+                <div class="settings-inline ai-discovery">
+                  <button type="button" class="btn btn--ghost btn--sm" id="btn-ai-discover">Find local endpoints</button>
+                  <select id="ai-discovered" class="input input--sm" aria-label="Detected endpoints" hidden></select>
+                </div>
+              </section>
+              <section class="ai-workspace__card" aria-labelledby="ai-security-heading">
+                <h4 id="ai-security-heading">Authentication and TLS</h4>
+                <div class="form-group">
+                  <label class="form-label" for="ai-auth-mode">Authentication</label>
+                  <select id="ai-auth-mode" class="input input--sm">
                   <option value="auto">Provider default</option>
                   <option value="none">None</option>
                   <option value="bearer">Bearer token</option>
                   <option value="basic">HTTP Basic</option>
                   <option value="header">Custom header</option>
                   <option value="cloudflare">Cloudflare Access service token</option>
-                </select>
-              </div>
-            </div>
-
-            <div class="settings-inline ai-discovery">
-              <button type="button" class="btn btn--ghost btn--sm" id="btn-ai-discover">Find local endpoints</button>
-              <button type="button" class="btn btn--ghost btn--sm" id="btn-ai-models">List models</button>
-              <select id="ai-discovered" class="input input--sm" aria-label="Detected endpoints" hidden></select>
-            </div>
-            <div class="form-row ai-credentials">
+                  </select>
+                </div>
+            <div class="ai-credentials">
               <div class="form-group" id="ai-secret-group">
                 <label class="form-label" for="ai-api-key">Credential</label>
                 <input type="password" id="ai-api-key" class="input input--sm" autocomplete="new-password" />
@@ -1488,14 +1516,28 @@
                 <p class="settings-hint" id="ai-certificate-details" role="status"></p>
               </div>
             </details>
-
+              </section>
+            </div>
+            <div class="ai-workspace__actions">
+              <button class="btn btn--primary btn--sm" id="btn-ai-test">Test Connection</button>
+              <button class="btn btn--ghost btn--sm" id="btn-ai-cancel" hidden>Cancel test</button>
+              <button class="btn btn--ghost btn--sm" id="btn-ai-save">Save AI Settings</button>
+              <span class="settings-note ai-draft" id="ai-draft"></span>
+            </div>
+            <div class="ai-diagnostics" id="ai-diagnostics" hidden>
+              <p id="ai-status" role="status"></p>
+              <p id="ai-test-meta" class="settings-hint" hidden></p>
+            </div>
+            <details class="ai-tls-settings" id="ai-advanced-details">
+              <summary>Advanced settings</summary>
+              <label class="scanner-check"><input type="checkbox" id="ai-verify-findings" checked /> Verify AutoScan Findings</label>
             <div class="form-row">
               <div class="form-group">
-                <label class="form-label">Timeout (seconds)</label>
+                <label class="form-label" for="ai-timeout">Timeout (seconds)</label>
                 <input type="number" id="ai-timeout" class="input input--sm" min="5" max="120" value="20" />
               </div>
               <div class="form-group">
-                <label class="form-label">Temperature (0.0 - 1.0)</label>
+                <label class="form-label" for="ai-temperature">Temperature (0.0 - 1.0)</label>
                 <input type="number" id="ai-temperature" class="input input--sm" min="0" max="1" step="0.1"
                   value="0.1" />
               </div>
@@ -1503,7 +1545,7 @@
 
             <div class="form-row">
               <div class="form-group">
-                <label class="form-label">AI Review Scope</label>
+                <label class="form-label" for="ai-review-scope">AI Review Scope</label>
                 <select id="ai-review-scope" class="input input--sm">
                   <option value="ambiguous_or_high">Ambiguous + High/Critical</option>
                   <option value="high_only">High/Critical Only</option>
@@ -1511,7 +1553,7 @@
                 </select>
               </div>
               <div class="form-group">
-                <label class="form-label">Max AI Reviews / Scan</label>
+                <label class="form-label" for="ai-max-reviews">Max AI Reviews / Scan</label>
                 <input type="number" id="ai-max-reviews" class="input input--sm" min="0" max="200" value="20" />
                 <label class="scanner-check" style="margin-top:0.35rem;">
                   <input type="checkbox" id="ai-cache-enabled" checked />
@@ -1520,18 +1562,13 @@
               </div>
             </div>
 
-            <div class="settings-inline">
-              <button class="btn btn--primary btn--sm" id="btn-ai-save">Save AI Settings</button>
-              <button class="btn btn--ghost btn--sm" id="btn-ai-test">Test Connection</button>
+              <div class="form-group" id="ai-budget-group">
+                <label class="form-label" for="ai-test-budget">Connection test token limit</label>
+                <input type="number" id="ai-test-budget" class="input input--sm" min="256" max="8192" step="1" value="1024" />
+                <p class="settings-hint">Raise this if a reasoning model runs out of output tokens.</p>
+              </div>
               <button class="btn btn--ghost btn--sm" id="btn-ai-clear-cache">Clear AI Cache</button>
-              <span class="settings-note" id="ai-status" role="status"></span>
-            </div>
-            <span class="settings-hint" id="ai-provider-hint">Tip: for local Ollama, keep endpoint empty or use
-              http://127.0.0.1:11434/api/generate with model llama3.1:8b.</span>
-            <span class="settings-hint">Need setup steps? Click the <b>?</b> button.
-              <button class="btn btn--ghost btn--sm" id="btn-ai-help" title="AI setup help"
-                style="margin-left:0.3rem;">?</button>
-            </span>
+            </details>
           </div>
         </details>
       </div>
@@ -1595,6 +1632,7 @@
 
     </div>
 
+    </main>
     </div> <!-- End workspace layout -->
   </div> <!-- End App Container -->
 
@@ -1696,6 +1734,17 @@
     </div>
   </div>
 
+  <dialog class="tool-picker" id="tool-picker" aria-labelledby="tool-picker-title">
+    <div class="tool-picker__header">
+      <h2 id="tool-picker-title">Go to tool</h2>
+      <button class="btn btn--ghost btn--xs" type="button" id="tool-picker-close" aria-label="Close tool finder">×</button>
+    </div>
+    <input class="input" id="tool-picker-search" type="search" role="combobox" aria-label="Search workspace tools"
+      aria-controls="tool-picker-results" aria-expanded="true" aria-autocomplete="list" placeholder="Search by tool name" autocomplete="off" />
+    <div class="tool-picker__results" id="tool-picker-results" role="listbox" aria-label="Workspace tools"></div>
+    <p class="settings-hint" id="tool-picker-empty" role="status" hidden>No matching tools.</p>
+  </dialog>
+
   <!-- AI Help Modal -->
   <div id="ai-help-modal" class="modal-overlay" style="display:none;">
     <div class="modal-content">
@@ -1747,6 +1796,7 @@
   <script src="js/utilities.js"></script>
   <script src="js/webhook-inbox.js"></script>
   <script src="js/updater.js"></script>
+  <script src="js/tool-picker.js"></script>
   <script src="js/init.js"></script>
 </body>
 

@@ -29,6 +29,10 @@ Ports 8080, 8443 and 19443–19445 must be free. Use `--chromium /absolute/path/
 
 Artifacts include screenshots of twelve views at 320, 380, 768 and 1440 pixels, backend logs, HAR, a `.pbx` project, an HTML findings report and `qa.json`. Check the JSON and inspect screenshots. Screenshot datasets contain fixture credentials and IDs only.
 
+The full run captures a paused request at 320, 380 and 1440 pixels. It checks forwarding and dropping requests and responses through the proxy controls, including that the client connection ends after a drop.
+
+It also captures the Proxy context menu at those widths and checks marking, undoing and restoring a single-response pause across reload. Two requests to the same local URL verify that only the marked exchange pauses its response.
+
 For focused desktop startup, History, inspector, Repeater editor and responsive layout coverage, run:
 
 ```bash
@@ -36,7 +40,7 @@ For focused desktop startup, History, inspector, Repeater editor and responsive 
 .venv/bin/python tests/browser_smoke.py --inspection-only --output /tmp/greytab-history-qa
 ```
 
-This run opens the desktop workspace automatically in a clean Chromium profile. It checks window reuse, browser focus, keyboard navigation and separate drafts. It captures all twelve views at four widths plus the populated inspector, expanded settings and a dialog. It also checks pane resizing, History pagination, complete HAR export, a static BApp report, catalog search and filters, pack installation and removal, and copying a recorded exchange from History to the clipboard.
+This run opens the desktop workspace automatically in a clean Chromium profile. It checks window reuse, browser focus, keyboard navigation and separate drafts. It captures all twelve views at four widths plus the populated inspector, expanded settings and a dialog. It checks the full-width History inspector at 320 and 380 pixels, including return focus to the selected exchange. It also checks pane resizing, History pagination, complete HAR export, a static BApp report, catalog search and filters, pack installation and removal, and copying a recorded exchange from History to the clipboard.
 
 The Webhook.site inbox is tested with a mock provider connected to the local API. The browser run checks the Webhook tab at 320 pixels, the Utilities shortcut, saved IDs across reloads, switching and forgetting inboxes, and plain-text previews of deliveries and configured responses. The install smoke test verifies the terminal-free desktop entry and the launcher log.
 
@@ -45,6 +49,8 @@ The updater tests cover version comparison, GitHub rate-limit fallback, checksum
 The AI connection tests use local HTTPS fixtures for exact server certificate trust and for a leaf signed by a private intermediate omitted from the served chain. They check hostname verification, credential scope and loopback-only discovery. The pinned Chromium inspection run confirms the certificate fingerprint, lists models through the trusted endpoint and sends a test prompt with a synthetic authentication secret.
 
 The OpenAI-compatible fixture first replies with reasoning and a token-limit finish. The connection test must retry and accept the final text. A fixture that returns reasoning on both attempts must display a reachable endpoint and an output-limit warning.
+
+The diagnostic tests also cover smaller context windows, alternate token parameters, chunked chat events and cancellation. The pinned Chromium inspection suite tests the tool finder, active History filters, cancellation, draft preservation and the connection result at narrow and desktop widths.
 
 ## Installation validation
 

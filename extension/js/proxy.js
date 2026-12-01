@@ -51,6 +51,10 @@ function handleWsEvent(event) {
             activateTab('proxy');
             break;
 
+        case 'response_intercept_selection':
+            if (applyResponseInterceptSelection(data)) renderRequestInterceptQueue();
+            break;
+
         case 'interception_resolved': {
             const queueKey = data.response ? 'responseQueue' : 'requestQueue';
             const idKey = data.response ? 'currentResponseId' : 'currentRequestId';
@@ -162,21 +166,66 @@ function handleWsEvent(event) {
 // ══════════════════════════════════════════════════════════════════
 
 function renderRequestInterceptQueue() {
-    if (!dom.requestInterceptQueue) return;
-    const q = state.intercept.requestQueue || [];
-    if (q.length === 0) {
-        dom.requestInterceptQueue.innerHTML = '';
-        return;
-    }
-    dom.requestInterceptQueue.innerHTML = q.map((f) => {
-        const active = String(f.id) === String(state.intercept.currentRequestId);
-        return `<div class="intercept-queue__item${active ? ' intercept-queue__item--active' : ''}" data-flow-id="${escHtml(f.id)}">${escHtml((f.method || 'REQ').toUpperCase())} ${escHtml(f.url || '')}</div>`;
-    }).join('');
-    dom.requestInterceptQueue.querySelectorAll('.intercept-queue__item').forEach((el) => {
-        el.addEventListener('click', () => {
-            selectInterceptRequest(el.dataset.flowId);
-        });
+    const queue = dom.requestInterceptQueue;
+    const focusedId = queue.contains(document.activeElement) ? document.activeElement.dataset.flowId : null;
+    const rows = state.intercept.requestQueue.map(flow => {
+        const row = document.createElement('button');
+        row.type = 'button';
+        row.className = 'intercept-queue__item';
+        row.dataset.flowId = flow.id;
+        if (flow.id === state.intercept.currentRequestId) {
+            row.classList.add('intercept-queue__item--active');
+            row.setAttribute('aria-current', 'true');
+        }
+        row.textContent = `${(flow.method || 'REQ').toUpperCase()} ${flow.url || ''}`;
+        if (flow.response_intercept?.enabled) {
+            const marker = document.createElement('span');
+            marker.className = 'intercept-response-marker';
+            marker.textContent = 'Pause response';
+            row.append(' ', marker);
+        }
+        return row;
     });
+    queue.replaceChildren(...rows);
+    if (focusedId) rows.find(row => row.dataset.flowId === focusedId)?.focus({preventScroll: true});
+}
+
+dom.requestInterceptQueue.addEventListener('click', event => {
+    const row = event.target.closest('[data-flow-id]');
+    if (row && row.dataset.flowId !== state.intercept.currentRequestId) selectInterceptRequest(row.dataset.flowId);
+});
+
+function requestForInterceptMenu(target) {
+    const row = target.closest('#request-intercept-queue [data-flow-id]');
+    const id = row?.dataset.flowId ?? (target === dom.editorRaw ? state.intercept.currentRequestId : null);
+    return state.intercept.requestQueue.find(flow => flow.id === id);
+}
+
+function applyResponseInterceptSelection({id, response_intercept: selection}) {
+    const flow = state.intercept.requestQueue.find(item => item.id === id);
+    if (!flow || !selection || selection.revision <= (flow.response_intercept?.revision ?? 0)) return false;
+    flow.response_intercept = selection;
+    return true;
+}
+
+async function toggleResponseIntercept(flow) {
+    if (dom.btnForward.disabled) return;
+    const feedback = $('#request-intercept-feedback');
+    feedback.textContent = '';
+    dom.btnForward.disabled = true;
+    try {
+        const selection = await apiRequest('PUT', `/api/proxy/flows/${encodeURIComponent(flow.id)}/response-intercept`, {
+            enabled: !flow.response_intercept?.enabled,
+        });
+        if (applyResponseInterceptSelection(selection)) renderRequestInterceptQueue();
+        feedback.textContent = flow.response_intercept?.enabled
+            ? 'The response will pause after this request is forwarded.'
+            : 'Response pause removed for this request.';
+    } catch (error) {
+        feedback.textContent = error.message;
+    } finally {
+        dom.btnForward.disabled = false;
+    }
 }
 
 function selectInterceptRequest(flowId) {
@@ -184,6 +233,7 @@ function selectInterceptRequest(flowId) {
     const flow = q.find((x) => String(x.id) === String(flowId));
     if (!flow || !dom.interceptEditor || !dom.editorRaw) return;
     state.intercept.currentRequestId = flow.id;
+    $('#request-intercept-feedback').textContent = '';
     dom.interceptEditor.style.display = 'block';
     dom.editorRaw.value = buildRawRequest(flow.method, flow.url, flow.headers, flow.body);
     if (dom.requestInterceptMeta) {
@@ -195,7 +245,10 @@ function selectInterceptRequest(flowId) {
 function enqueueInterceptRequest(flow) {
     if (!flow || !flow.id) return;
     const q = state.intercept.requestQueue;
-    if (q.some((x) => String(x.id) === String(flow.id))) return;
+    if (q.some((x) => x.id === flow.id)) {
+        applyResponseInterceptSelection(flow);
+        return;
+    }
     q.push(flow);
     if (!state.intercept.currentRequestId) {
         selectInterceptRequest(flow.id);
@@ -243,7 +296,6 @@ dom.btnForward.addEventListener('click', async () => {
 dom.btnDrop.addEventListener('click', async () => {
     const currentInterceptId = state.intercept.currentRequestId;
     if (!currentInterceptId) return;
-    if (originalFlow && parsed.body === originalFlow.body) delete modifications.body;
     try {
         await apiRequest('POST', `/api/proxy/flows/${currentInterceptId}/resume`, {
             action: 'drop',

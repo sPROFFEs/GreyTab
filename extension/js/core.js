@@ -479,6 +479,7 @@ function activateTab(tabId) {
     $$('.tab-content').forEach(panel => panel.classList.remove('tab-content--active'));
     tabPanel.classList.add('tab-content--active');
     state.activeTab = tabId;
+    $('#workspace-tool-title').textContent = tabBtn.querySelector('.tab__label').textContent;
     tabBtn.scrollIntoView({block: 'nearest', inline: 'nearest'});
 
     if (tabId === 'requests') openHistory();
@@ -545,6 +546,12 @@ toolTabs.addEventListener('keydown', event => {
 toolTabs.addEventListener('focusout', event => {
     if (toolTabs.contains(event.relatedTarget)) return;
     for (const button of toolButtons) button.tabIndex = button.classList.contains('tab--active') ? 0 : -1;
+});
+
+$('#btn-proxy-history').addEventListener('click', () => {
+    const historyTabButton = $('#tool-requests');
+    historyTabButton.click();
+    historyTabButton.focus();
 });
 
 // Repeater response tabs (Raw/Render/Diff)

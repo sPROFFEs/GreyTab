@@ -19,6 +19,7 @@ from core.ai_connection import (
     AIAgentError, AUTH_MODES, auth_headers, certificates, endpoint_url,
     legacy_gemini_credential, origin, provider_url, public_endpoint, tls_context,
 )
+from core.ai_diagnostics import read_chat_events
 
 SUPPORTED_PROVIDERS = {"openai", "openai_compatible", "anthropic", "gemini", "ollama", "custom"}
 DEFAULT_PROVIDER = "ollama"
@@ -39,6 +40,7 @@ def default_ai_agent_config() -> Dict[str, Any]:
         "tls_pem": "",
         "verify_findings": True,
         "timeout_seconds": 20,
+        "connection_test_max_tokens": 1024,
         "temperature": 0.1,
         "review_scope": "ambiguous_or_high",
         "max_reviews_per_scan": 20,
@@ -60,6 +62,8 @@ def normalize_ai_agent_config(raw: Optional[Dict[str, Any]], existing: Optional[
 
     endpoint = str(src.get("endpoint", base.get("endpoint", "")) or "").strip()
     model = str(src.get("model", base.get("model", "")) or "").strip()
+    if len(model) > 256 or model and not model.isprintable():
+        raise AIAgentError("Enter a model ID of up to 256 printable characters.")
     legacy_key = legacy_gemini_credential(endpoint) if existing is None and provider == "gemini" else ""
     if legacy_key:
         endpoint = public_endpoint(endpoint)
@@ -110,9 +114,14 @@ def normalize_ai_agent_config(raw: Optional[Dict[str, Any]], existing: Optional[
     timeout_seconds = src.get("timeout_seconds", base.get("timeout_seconds", 20))
     try:
         timeout_seconds = int(timeout_seconds)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         timeout_seconds = 20
     timeout_seconds = max(5, min(timeout_seconds, 120))
+    try:
+        test_tokens = int(src.get("connection_test_max_tokens", base["connection_test_max_tokens"]))
+    except (TypeError, ValueError, OverflowError):
+        test_tokens = 1024
+    test_tokens = max(256, min(test_tokens, 8192))
 
     temperature = src.get("temperature", base.get("temperature", 0.1))
     try:
@@ -149,6 +158,7 @@ def normalize_ai_agent_config(raw: Optional[Dict[str, Any]], existing: Optional[
         "tls_pem": pem,
         "verify_findings": verify_findings,
         "timeout_seconds": timeout_seconds,
+        "connection_test_max_tokens": test_tokens,
         "temperature": temperature,
         "review_scope": review_scope,
         "max_reviews_per_scan": max_reviews_per_scan,
@@ -199,7 +209,7 @@ class AIAgentClient:
     async def close(self):
         await self._http.aclose()
 
-    async def test_connection(self, cfg: Dict[str, Any]) -> Dict[str, Any]:
+    async def test_connection(self, cfg: Dict[str, Any], *, progress=lambda _: None) -> Dict[str, Any]:
         """Execute a cheap prompt against the provider to validate connectivity and credentials."""
         prompt = (
             "Return strict JSON only: "
@@ -207,12 +217,14 @@ class AIAgentClient:
         )
         started = time.perf_counter()
         if not cfg["model"] and cfg["provider"] in {"ollama", "openai_compatible"}:
+            progress("catalog")
             models = await self.list_models(cfg)
             if not models:
                 raise AIAgentError("The endpoint did not list any models. Enter a model name or install one on the server.")
             cfg = {**cfg, "model": models[0]}
+        progress("generating")
         if cfg["provider"] in {"openai", "openai_compatible"}:
-            return await self._test_openai_connection(cfg, started)
+            return await self._test_openai_connection(cfg, started, progress)
         content = await self._invoke_provider(cfg, prompt, max_tokens=90)
         elapsed_ms = int((time.perf_counter() - started) * 1000)
 
@@ -226,24 +238,55 @@ class AIAgentClient:
             "message": "The model replied in plain text." if non_json else "The model replied.",
         }
 
-    async def _test_openai_connection(self, cfg, started):
+    async def _test_openai_connection(self, cfg, started, progress):
         endpoint = provider_url(cfg["provider"], cfg["endpoint"], "generate")
         model = cfg["model"] or "gpt-4o-mini"
         token_field = "max_completion_tokens" if origin(endpoint) == ("https", "api.openai.com", 443) else "max_tokens"
         payload = {"model": model, "stream": False,
                    "messages": [{"role": "user", "content": "Reply with only OK."}]}
-        for budget in (256, 1024):
-            data = await self._request_json("POST", endpoint, cfg, {**payload, token_field: budget})
+        maximum = cfg["connection_test_max_tokens"]
+        budget, attempts, changed_field = 256, 0, False
+        context_limited = False
+        first_warning = None
+        streamed = False
+
+        def result(ok, message):
+            return {"ok": ok, "connected": True, "provider": cfg["provider"], "model": model,
+                    "latency_ms": int((time.perf_counter() - started) * 1000), "attempts": attempts,
+                    "token_budget": budget, "streamed": streamed, "message": message}
+
+        while True:
             try:
+                remaining = cfg["timeout_seconds"] - (time.perf_counter() - started)
+                if remaining <= 0:
+                    raise AIAgentError("The AI connection test timed out.", kind="timeout")
+                attempts += 1
+                data = await self._request_json("POST", endpoint, cfg, {**payload, token_field: budget},
+                                                timeout_s=remaining, chat_events=True)
+                streamed = data["streamed"]
                 content = _extract_openai_text(data)
             except OpenAITextUnavailable as error:
-                if error.retryable and budget == 256:
+                if error.retryable and not context_limited and budget < maximum:
+                    first_warning = str(error)
+                    budget = maximum
+                    progress("retrying")
                     continue
-                return {"ok": False, "connected": True, "provider": cfg["provider"], "model": model,
-                        "latency_ms": int((time.perf_counter() - started) * 1000), "message": str(error)}
-            return {"ok": True, "connected": True, "provider": cfg["provider"], "model": model,
-                    "latency_ms": int((time.perf_counter() - started) * 1000),
-                    "non_json_output": not bool(_extract_json_obj(content)), "message": "The model replied."}
+                return result(False, str(error))
+            except AIAgentError as error:
+                if error.kind == "context" and budget == 256 and not context_limited:
+                    context_limited = True
+                    budget = 64
+                    progress("retrying")
+                    continue
+                if error.rejected_parameter == token_field and not changed_field:
+                    changed_field = True
+                    token_field = "max_tokens" if token_field == "max_completion_tokens" else "max_completion_tokens"
+                    progress("retrying")
+                    continue
+                if first_warning:
+                    return result(False, f"{first_warning} Retry: {error}")
+                raise
+            return {**result(True, "The model replied."), "non_json_output": not bool(_extract_json_obj(content))}
 
     async def list_models(self, cfg: Dict[str, Any]) -> list[str]:
         provider = cfg["provider"]
@@ -507,7 +550,7 @@ class AIAgentClient:
                 return val
         return json.dumps(data, ensure_ascii=True)
 
-    async def _request_json(self, method, url, cfg, payload=None, timeout_s=None, headers=None):
+    async def _request_json(self, method, url, cfg, payload=None, timeout_s=None, headers=None, *, chat_events=False):
         request_headers = {"Accept": "application/json", **(headers or {}), **auth_headers(cfg, url)}
         timeout_s = timeout_s or float(cfg["timeout_seconds"])
         client = self._http
@@ -522,11 +565,25 @@ class AIAgentClient:
             ) as response:
                 status = response.status_code
                 if 300 <= status < 400:
-                    raise AIAgentError("The endpoint redirected the request. Enter its final URL.")
+                    raise AIAgentError("The endpoint redirected the request. Enter its final URL.",
+                                       kind="endpoint", upstream_status=status)
                 if status in {401, 403}:
-                    raise AIAgentError(f"Endpoint returned HTTP {status}. Check Authentication and model access.")
+                    raise AIAgentError(f"Endpoint returned HTTP {status}. Check Authentication and model access.",
+                                       kind="authentication", upstream_status=status)
                 if not response.is_success:
-                    raise AIAgentError(f"Endpoint returned HTTP {status}. Check the endpoint path and model.")
+                    parameter = None
+                    if status in (400, 413, 422):
+                        problem = await _provider_problem(response)
+                        if problem == "context":
+                            raise AIAgentError("The request exceeds the model's context window. Reduce the input or output limit, or increase context on the model server.",
+                                               kind="context", upstream_status=status)
+                        parameter = problem if chat_events else None
+                    hint = {404: "Check the endpoint path and model ID.",
+                            429: "The provider is rate-limiting requests. Try again shortly."}
+                    raise AIAgentError(f"Endpoint returned HTTP {status}. {hint.get(status, 'Check the provider and model settings.')}",
+                                       kind="upstream", upstream_status=status, rejected_parameter=parameter)
+                if chat_events and response.headers.get("content-type", "").split(";", 1)[0].strip().lower() == "text/event-stream":
+                    return {**await read_chat_events(response, 2 * 1024 * 1024), "streamed": True}
                 body = bytearray()
                 async for chunk in response.aiter_bytes(chunk_size=16_384):
                     if len(body) + len(chunk) > 2 * 1024 * 1024:
@@ -535,30 +592,54 @@ class AIAgentClient:
             data = json.loads(body)
             if not isinstance(data, dict):
                 raise ValueError()
+            if chat_events:
+                data["streamed"] = False
             return data
         except (TimeoutError, httpx.TimeoutException) as exc:
-            raise AIAgentError("The AI endpoint timed out.") from exc
+            raise AIAgentError("The AI endpoint timed out.", kind="timeout") from exc
         except httpx.HTTPError as exc:
             if "CERTIFICATE_VERIFY_FAILED" in str(exc):
-                raise AIAgentError("TLS verification failed. Check the hostname and certificate chain or configure trust in Settings.") from exc
-            raise AIAgentError("Could not connect to the AI endpoint. Check its address and service.") from exc
+                raise AIAgentError("TLS verification failed. Check the hostname and certificate chain or configure trust in Settings.", kind="tls") from exc
+            raise AIAgentError("Could not connect to the AI endpoint. Check its address and service.", kind="network") from exc
         except (ValueError, RecursionError) as exc:
-            raise AIAgentError("The endpoint did not return a JSON object.") from exc
+            raise AIAgentError("The endpoint did not return a valid response for the configured provider.", kind="protocol") from exc
         finally:
             if client is not self._http:
                 await client.aclose()
 
 
+async def _provider_problem(response):
+    body = bytearray()
+    async for chunk in response.aiter_bytes(chunk_size=4096):
+        if len(body) + len(chunk) > 16 * 1024:
+            return None
+        body.extend(chunk)
+    try:
+        data = json.loads(body)
+    except (ValueError, RecursionError):
+        return None
+    error = data.get("error") if isinstance(data, dict) else None
+    if not isinstance(error, dict):
+        return None
+    if error.get("code") in ("context_length_exceeded", "context_window_exceeded", "max_context_length_exceeded"):
+        return "context"
+    message = error.get("message")
+    if isinstance(message, str) and re.search(r"exceeds? (?:the )?available context size|maximum context length|context (?:window|length) exceeded", message, re.I):
+        return "context"
+    parameter = error.get("param")
+    return parameter if parameter in ("max_tokens", "max_completion_tokens") else None
+
+
 def _extract_openai_text(data: Dict[str, Any]) -> str:
     choices = data.get("choices")
     if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
-        raise AIAgentError("The endpoint did not return an OpenAI Chat Completions response. Check the provider and URL.")
+        raise AIAgentError("The endpoint did not return an OpenAI Chat Completions response. Check the provider and URL.", kind="protocol")
     choice = choices[0]
     msg = choice.get("message")
     if not isinstance(msg, dict):
         if isinstance(choice.get("text"), str) and choice["text"].strip():
             return choice["text"]
-        raise AIAgentError("The OpenAI response did not include a completion message. Check the endpoint URL.")
+        raise AIAgentError("The OpenAI response did not include a completion message. Check the endpoint URL.", kind="protocol")
     content = msg.get("content")
     if isinstance(content, str) and content.strip():
         return content

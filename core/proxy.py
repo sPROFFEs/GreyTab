@@ -215,6 +215,7 @@ class PentestProxyAddon:
 
     def response(self, flow: http.HTTPFlow):
         """Called when a response is received."""
+        selected = flow.metadata.pop("greytab_response_intercept", {}).get("enabled", False)
         parsed = urlparse(flow.request.pretty_url)
         host = parsed.hostname or ""
         if host in {"127.0.0.1", "localhost", "::1"} and parsed.port == 8443:
@@ -271,11 +272,11 @@ class PentestProxyAddon:
             pass
 
         # Response interception
-        if self.intercept_response and in_scope:
+        if selected or self.intercept_response:
             is_static = any(flow.request.path.endswith(ext) for ext in
                           ['.css', '.js', '.png', '.jpg', '.jpeg', '.gif', '.ico', '.svg', '.woff', '.woff2'])
 
-            if not is_static:
+            if selected or not is_static:
                 flow.intercept()
                 self._pending_responses[flow.id] = flow
 
@@ -302,6 +303,16 @@ class PentestProxyAddon:
                 self._flow_callback(intercepted_flow)
             except Exception as e:
                 ctx.log.error(f"Flow callback error: {e}")
+
+    def set_flow_response_intercept(self, flow_id: str, enabled: bool) -> Optional[Dict]:
+        """Set a one-time response pause for a request that is still in the queue."""
+        flow = self._pending_flows.get(flow_id)
+        if flow is None:
+            return None
+        previous = flow.metadata.get("greytab_response_intercept", {})
+        selection = {"enabled": enabled, "revision": previous.get("revision", 0) + 1}
+        flow.metadata["greytab_response_intercept"] = selection
+        return selection
 
     def resume_flow(self, flow_id: str, updates: Optional[Dict] = None):
         """Resume a pending flow, optionally applying updates."""
@@ -330,12 +341,7 @@ class PentestProxyAddon:
 
     def drop_flow(self, flow_id: str):
         """Kill a pending flow."""
-        if flow_id in self._pending_flows:
-            flow = self._pending_flows.pop(flow_id)
-            self._flow_start_times.pop(flow.id, None)
-            flow.kill()
-            return True
-        return False
+        return self._drop_intercepted(self._pending_flows, flow_id)
 
     def resume_response(self, flow_id: str, updates: Optional[Dict] = None):
         """Resume a pending response, optionally applying updates."""
@@ -371,12 +377,19 @@ class PentestProxyAddon:
 
     def drop_response(self, flow_id: str):
         """Kill a pending response flow."""
-        if flow_id in self._pending_responses:
-            flow = self._pending_responses.pop(flow_id)
-            self._flow_start_times.pop(flow.id, None)
-            flow.kill()
-            return True
-        return False
+        return self._drop_intercepted(self._pending_responses, flow_id)
+
+    def _drop_intercepted(self, pending: Dict[str, http.HTTPFlow], flow_id: str) -> bool:
+        flow = pending.get(flow_id)
+        if flow is None or not flow.killable:
+            return False
+        # Wake the paused hook before killing. Both calls run in the same event
+        # loop callback, so the hook only observes the already killed flow.
+        flow.resume()
+        flow.kill()
+        pending.pop(flow_id, None)
+        self._flow_start_times.pop(flow_id, None)
+        return True
 
     def error(self, flow):
         self._flow_start_times.pop(flow.id, None)
@@ -433,7 +446,8 @@ class PentestProxyAddon:
             "host": flow.request.host,
             "path": flow.request.path,
             "headers": dict(flow.request.headers),
-            "body": req_body
+            "body": req_body,
+            "response_intercept": flow.metadata.get("greytab_response_intercept", {"enabled": False, "revision": 0}),
         }
 
     def _serialize_flow_response(self, flow: http.HTTPFlow) -> Dict:
@@ -615,6 +629,9 @@ class ProxyManager:
 
     async def resume_flow(self, flow_id, updates=None):
         return await self._call(self.addon.resume_flow, flow_id, updates)
+
+    async def set_flow_response_intercept(self, flow_id, enabled):
+        return await self._call(self.addon.set_flow_response_intercept, flow_id, enabled)
 
     async def drop_flow(self, flow_id):
         return await self._call(self.addon.drop_flow, flow_id)

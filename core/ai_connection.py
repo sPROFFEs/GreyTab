@@ -15,6 +15,12 @@ from cryptography import x509
 class AIAgentError(Exception):
     """A provider connection or configuration error safe to show in the UI."""
 
+    def __init__(self, message, *, kind="configuration", upstream_status=None, rejected_parameter=None):
+        super().__init__(message)
+        self.kind = kind
+        self.upstream_status = upstream_status
+        self.rejected_parameter = rejected_parameter
+
 
 DEFAULT_ENDPOINTS = {
     "openai": "https://api.openai.com/v1/chat/completions",

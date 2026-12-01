@@ -31,6 +31,7 @@ from core.ai_agent import (
     normalize_ai_agent_config,
 )
 from core.ai_connection import endpoint_url, inspect_certificate
+from core.ai_diagnostics import BusyConnectionTests, ConnectionTests
 from core import extras as gx
 from core.burp_extensions import MAX_ARCHIVE_BYTES, inspect_burp_archive
 from core import webhook_site
@@ -105,6 +106,7 @@ async def _persist_scanner_finding(finding):
 
 scanner = ScannerEngine(broadcast_fn=None, finding_persistor=_persist_scanner_finding)  # Broadcast set after function defined
 ai_agent = AIAgentClient()
+ai_connection_tests = ConnectionTests()
 repeater_client: Optional[httpx.AsyncClient] = None
 oast_hits: Dict[str, dict] = {}
 ai_review_cache: Dict[str, dict] = {}
@@ -329,6 +331,7 @@ async def lifespan(app: FastAPI):
         await tool_runner.cancel_all()
         await proxy_manager.stop()
         persist_ai_runtime_state()
+        await ai_connection_tests.close()
         await ai_agent.close()
         if repeater_client:
             await repeater_client.aclose()
@@ -411,6 +414,9 @@ class ProxySettings(BaseModel):
 class InterceptAction(BaseModel):
     action: str  # resume, drop
     modifications: Optional[Dict] = None
+
+class ResponseInterceptSelection(BaseModel):
+    enabled: bool
 
 class AITestRequest(BaseModel):
     config: Optional[Dict] = None
@@ -852,6 +858,33 @@ async def test_ai_connection(req: AITestRequest):
         raise HTTPException(status_code=400, detail=str(e)) from e
 
 
+@app.post("/api/ai/test-jobs", status_code=202)
+async def start_ai_connection_test(req: AITestRequest):
+    try:
+        cfg = normalize_ai_agent_config(req.config or {}, existing=get_ai_agent_config())
+        return {"id": ai_connection_tests.start(ai_agent, cfg)}
+    except BusyConnectionTests as error:
+        raise HTTPException(429, "Two connection tests are already running. Wait for them or cancel one.") from error
+    except AIAgentError as error:
+        raise HTTPException(400, str(error)) from error
+
+
+@app.get("/api/ai/test-jobs/{test_id}")
+async def ai_connection_test_status(test_id: str):
+    status = ai_connection_tests.status(test_id)
+    if status is None:
+        raise HTTPException(404, "Connection test could not be found. Start a new test.")
+    return JSONResponse(status, headers={"Cache-Control": "no-store"})
+
+
+@app.delete("/api/ai/test-jobs/{test_id}")
+async def cancel_ai_connection_test(test_id: str):
+    status = ai_connection_tests.cancel(test_id)
+    if status is None:
+        raise HTTPException(404, "Connection test could not be found.")
+    return status
+
+
 @app.post("/api/ai/discover")
 async def discover_ai_endpoints():
     return {"endpoints": await ai_agent.discover_local()}
@@ -1034,6 +1067,16 @@ async def update_proxy_settings(settings: ProxySettings):
 @app.get("/api/proxy/pending")
 async def proxy_pending():
     return await proxy_manager.pending()
+
+
+@app.put("/api/proxy/flows/{flow_id}/response-intercept")
+async def select_response_intercept(flow_id: str, request: ResponseInterceptSelection):
+    selection = await proxy_manager.set_flow_response_intercept(flow_id, request.enabled)
+    if not selection:
+        raise HTTPException(status_code=404, detail="This request is no longer paused")
+    data = {"id": flow_id, "response_intercept": selection}
+    await broadcast("response_intercept_selection", data)
+    return data
 
 
 async def resolve_interception(flow_id, action, response=False):

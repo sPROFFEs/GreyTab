@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.9.0 — 2026-12-01
+
+- Run model connection checks as cancellable tasks with progress and separate network, TLS, authentication, context-window and response-format diagnostics.
+- Adapt the OpenAI-compatible test to servers that reject a token parameter, have a small context window or return a chat event stream. Set the retry output limit in Advanced settings.
+- Group model and authentication settings, preserve unsaved edits when moving between tools, add quick tool search, and collapse secondary History filters with an active-filter count.
+- Refresh the desktop workspace and toolbar panel with a shared palette, clearer navigation and a compact session bar. Group Proxy controls, make the History inspector full-width in narrow windows and keep Repeater's destination and Send controls together.
+- Show Decoder input and output side by side on wide screens and group Settings into separate panels.
+- Fix the Drop button for paused requests and release the browser connection when a request or response is discarded.
+- Add a Proxy context menu action to pause the response to one queued request while keeping the global response setting.
+
 ## 0.8.1 — 2026-11-30
 
 - Retry the OpenAI-compatible connection test once when a model reaches the token limit or replies with reasoning alone. Report a reachable endpoint separately from a final text reply.
